@@ -1,0 +1,68 @@
+"""Integration tests: real Postgres + Redis via testcontainers, real migrations.
+
+These validate what unit tests cannot: the Alembic migration actually creates
+the documented schema, and the API talks to both services correctly.
+"""
+
+import pytest
+from httpx import AsyncClient
+from sqlalchemy import text
+
+from app.db.session import get_session_factory
+
+pytestmark = pytest.mark.integration
+
+
+@pytest.fixture
+async def migrated_client(integration_client: AsyncClient) -> AsyncClient:
+    return integration_client
+
+
+async def test_migrations_create_all_documented_tables(migrated_client: AsyncClient) -> None:
+    expected = {
+        "users", "projects", "workflows", "tasks", "artifacts", "task_artifacts",
+        "agent_runs", "llm_calls", "tool_calls", "approvals", "audit_log", "mcp_tools",
+        "alembic_version",
+    }
+    async with get_session_factory()() as session:
+        rows = await session.execute(
+            text("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
+        )
+        tables = {r[0] for r in rows}
+    assert expected <= tables
+
+
+async def test_readiness_reports_all_dependencies_ok(migrated_client: AsyncClient) -> None:
+    resp = await migrated_client.get("/api/health/ready")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["checks"]["postgres"]["ok"] is True
+    assert body["checks"]["redis"]["ok"] is True
+
+
+async def test_project_create_and_list_roundtrip(migrated_client: AsyncClient) -> None:
+    created = await migrated_client.post(
+        "/api/projects", json={"name": "Demo", "description": "first project"}
+    )
+    assert created.status_code == 201
+    body = created.json()
+    assert body["name"] == "Demo"
+    project_id = body["id"]
+
+    listed = await migrated_client.get("/api/projects")
+    assert listed.status_code == 200
+    items = listed.json()
+    assert items["total"] == 1
+    assert items["items"][0]["id"] == project_id
+
+
+async def test_project_validation_rejects_empty_name(migrated_client: AsyncClient) -> None:
+    resp = await migrated_client.post("/api/projects", json={"name": ""})
+    assert resp.status_code == 422
+
+
+async def test_liveness_does_not_touch_dependencies(migrated_client: AsyncClient) -> None:
+    resp = await migrated_client.get("/api/health")
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "ok"

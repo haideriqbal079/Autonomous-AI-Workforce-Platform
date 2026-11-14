@@ -1,0 +1,33 @@
+# Phased Implementation Roadmap
+
+Each phase ends with something demoable end-to-end. No phase starts before the previous one's exit criteria are met. Architecture docs are updated in the same PR as the code that changes them.
+
+## Phase 0 — Foundations
+Repo scaffolding: backend FastAPI skeleton + config, Alembic + full documented schema, arq worker skeleton, `docker-compose` (api, worker, postgres, redis), CI pipeline with the documented gate order, React + Vite shell (health + projects views).
+*Change note: JWT login moved to Phase 2 (with the approval UI); Phase 0 ships the `users` table and an unauthenticated projects API so the schema contract exists early.*
+**Exit**: `docker compose up` → user sees an empty projects list and can create projects; health checks green; CI green.
+
+## Phase 1 — Vertical slice: Orchestrator + one agent
+LangGraph supervisor graph with Postgres checkpointer; OpenRouter `LlmGateway` with cost accounting; **Research Analyst only**; workflow lifecycle API (`create → run → events via WebSocket → completed`); artifacts written by reference; frontend workflow detail view with live event stream.
+**Exit**: a user submits a research goal and watches a real multi-step research workflow complete, resumable across a worker restart (checkpoint proven by killing the worker mid-run).
+
+## Phase 2 — Planning + second specialist + approvals
+Project Manager agent producing validated task DAGs; DAG scheduler (dependencies, bounded parallelism, retries, replan budget); approval gates via LangGraph `interrupt` + `approvals` API + UI approval inbox; failure → replan → escalate path fully working.
+**Exit**: a goal becomes a PM plan (user-editable), executes across Research Analyst tasks, pauses for a human approval, and completes.
+
+## Phase 3 — Builder agents + sandbox + review gates
+Docker sandbox runner; Software Engineer producing code artifacts executed in sandbox; QA Engineer running acceptance tests; Code Reviewer as mandatory gate for code tasks; artifact diff viewer in frontend; MCP client + first servers (`web-search`, `filesystem` scoped, `sandbox-exec`).
+**Exit**: a small software task (e.g., "build X per this spec") flows PM → Engineer → Reviewer → QA → done, with all generated code executed only in the sandbox.
+
+## Phase 4 — Data Analyst + full integration + observability
+Data Analyst (uploads, db-readonly MCP, pandas sandbox runs, chart artifacts); OTel tracing + LLM tracing to Langfuse; per-workflow cost dashboards; audit log viewer; RBAC hardening.
+**Exit**: an analytics goal produces charts in the UI; every step traceable from the UI to the LLM call.
+
+## Phase 5 — Production hardening
+Production deployment (managed Postgres/Redis, object storage for artifacts, LB, worker autoscaling by queue depth), secrets management, rate limiting, multi-tenancy review, load test (concurrent workflows), disaster-recovery drill (restore Postgres → in-flight workflows resume from checkpoints), nightly eval suite in production config.
+**Exit**: deployed to a staging environment with SLOs on workflow success rate and cost per workflow.
+
+## Standing rules during implementation
+- One phase (or fewer) per PR series; small PRs.
+- Every agent lands with: graph + prompt + schema, unit/graph tests, and at least one golden-task eval case — no agent merges "untested".
+- No application code before Phase 0 scaffolding exists; architecture changes go through the docs first.

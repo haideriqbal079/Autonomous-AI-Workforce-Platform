@@ -1,0 +1,85 @@
+"""FastAPI application factory.
+
+Lifespan owns the engine/redis lifecycle so tests and workers can reuse the
+same wiring. Middleware adds a correlation ID per request and logs requests
+as structured JSON.
+"""
+
+import logging
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from app import __version__
+from app.api import health, projects
+from app.core.config import get_settings
+from app.core.logging import correlation_id_var, log_extra, setup_logging
+from app.db.session import dispose_engine, init_engine
+from app.integrations.redis import close_redis, init_redis
+
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    setup_logging()
+    settings = get_settings()
+    init_engine()
+    init_redis()
+    logger.info(
+        "startup complete",
+        extra=log_extra(environment=settings.environment, version=__version__),
+    )
+    yield
+    await close_redis()
+    await dispose_engine()
+    logger.info("shutdown complete")
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+    app = FastAPI(
+        title=settings.app_name,
+        version=__version__,
+        lifespan=lifespan,
+        docs_url="/api/docs",
+        openapi_url="/api/openapi.json",
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @app.middleware("http")
+    async def correlation_and_logging(request: Request, call_next):  # type: ignore[no-untyped-def]
+        correlation_id = request.headers.get("x-request-id", str(uuid.uuid4()))
+        correlation_id_var.set(correlation_id)
+        try:
+            response = await call_next(request)
+        except Exception:
+            logger.exception(
+                "unhandled error", extra=log_extra(method=request.method, path=request.url.path)
+            )
+            return JSONResponse(status_code=500, content={"detail": "Internal server error"})
+        response.headers["x-request-id"] = correlation_id
+        logger.info(
+            "request handled",
+            extra=log_extra(
+                method=request.method, path=request.url.path, status_code=response.status_code
+            ),
+        )
+        return response
+
+    app.include_router(health.router)
+    app.include_router(projects.router)
+    return app
+
+
+app = create_app()

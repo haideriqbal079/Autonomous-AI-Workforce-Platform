@@ -1,0 +1,21 @@
+# API image: uv-managed Python 3.12, non-reproducible-free layer caching.
+# Deps are synced from uv.lock (--frozen) — the lockfile is the source of truth.
+FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+
+WORKDIR /app
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    PYTHONUNBUFFERED=1
+
+# Dependency layer first for cache reuse across code changes.
+COPY backend/pyproject.toml backend/uv.lock ./
+RUN uv sync --frozen --no-dev --no-install-project
+
+COPY backend/app ./app
+COPY backend/alembic.ini ./
+COPY backend/alembic ./alembic
+RUN uv sync --frozen --no-dev
+
+EXPOSE 8000
+# Migrations run on api startup (single entrypoint; workers never migrate).
+CMD ["sh", "-c", "uv run alembic upgrade head && uv run uvicorn app.main:app --host 0.0.0.0 --port 8000"]

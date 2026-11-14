@@ -1,0 +1,46 @@
+# Data Model — PostgreSQL + Redis
+
+## Principles
+
+- Postgres is the only source of truth. Every workflow, decision, artifact, and approval must be reconstructable from Postgres alone.
+- All tables use `uuid` PKs, `created_at`/`updated_at` (timestamptz), and soft deletes only where required by audit needs.
+- Migrations via Alembic; the LangGraph checkpoint tables are created by the library but tracked in the same migration lineage.
+
+## Entity relationships (textual ERD)
+
+```
+users 1──n projects 1──n workflows 1──n tasks 1──n task_artifacts
+                              │              │
+                              │              └──n agent_runs 1──n llm_calls
+                              │              └──n tool_calls
+                              └──1──n approvals (references task or workflow)
+projects 1──n artifacts (task_artifacts references artifacts)
+```
+
+## Tables
+
+| Table | Purpose | Key columns / relationships |
+|---|---|---|
+| `users` | Human identities | `email` (unique), `role` (`admin/manager/viewer`), `hashed_password` or OIDC subject |
+| `projects` | Top-level container | `name`, `owner_id → users` |
+| `workflows` | One goal → one workflow run | `project_id → projects`, `goal`, `status` (`planning/running/waiting_approval/completed/failed/cancelled`), `plan_artifact_id → artifacts`, `budget{max_tokens, max_cost_usd}`, `spent{...}` |
+| `tasks` | Node of the PM's task DAG | `workflow_id → workflows`, `title`, `description`, `acceptance_criteria`, `assigned_agent` (enum of the 6 specialists), `status` (`pending/ready/running/review/failed/done`), `depends_on uuid[]`, `attempt int`, `max_retries int` |
+| `artifacts` | Versioned outputs passed between agents by reference | `workflow_id`, `kind` (`code_file/report/qa_report/review/data/other`), `path` (object-storage or workspace path), `summary` (short, prompt-safe), `version`, `created_by_agent` |
+| `task_artifacts` | Join: which artifacts a task consumed/produced | `task_id`, `artifact_id`, `role` (`input/output`) |
+| `agent_runs` | One execution of an agent on one task attempt | `task_id`, `agent`, `status`, `started_at`, `finished_at`, `error`, `token_usage`, `cost_usd` |
+| `llm_calls` | Per-call accounting (cost + audit) | `agent_run_id → agent_runs`, `model`, `prompt_tokens`, `completion_tokens`, `cost_usd`, `latency_ms` |
+| `tool_calls` | Every MCP/sandbox invocation | `agent_run_id`, `tool_name`, `args_digest` (redacted), `result_status`, `duration_ms` |
+| `approvals` | Human gate decisions | `workflow_id`, `task_id?`, `action` (what is approved), `payload_ref`, `status` (`pending/approved/rejected`), `requested_at`, `decided_by → users`, `decided_at`, `reason` |
+| `audit_log` | Append-only event stream | `workflow_id?`, `actor` (agent or user id), `event_type`, `payload jsonb`, `created_at` — no updates ever |
+| `mcp_tools` | Registered tools + allowlists | `server`, `tool_name`, `allowed_agents uuid[] or enum[]`, `risk_class` (`auto/approval_required/forbidden`) |
+
+Indexes that matter: `tasks(workflow_id, status, depends_on)` for DAG scheduling; `llm_calls(created_at)` for cost rollups; `audit_log(workflow_id, created_at)`.
+
+## Redis usage (ephemeral only)
+
+| Pattern | Key shape | Notes |
+|---|---|---|
+| Job queue (arq) | arq's own keys | Worker consumes; nothing here is authoritative |
+| Workflow events pub/sub | channel `wf:{workflow_id}:events` | API subscribes → streams to frontend WebSocket; replayable from Postgres if missed |
+| Distributed lock | `lock:wf:{workflow_id}` | Ensures a single worker executes one workflow at a time (checkpoint consistency) |
+| Cache | `cache:*` with TTL | Read-mostly reference data only; safe to flush |
