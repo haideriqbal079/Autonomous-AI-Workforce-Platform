@@ -27,3 +27,5 @@ Thumbs.db
 
 # --- local scratch ---
 *.log
+
+mig.sql
