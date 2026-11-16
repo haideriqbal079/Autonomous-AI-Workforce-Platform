@@ -13,6 +13,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from redis.exceptions import RedisError
+from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError
 
 from app import __version__
 from app.agents.shared.registry import close_agents, init_agents
@@ -69,6 +71,23 @@ def create_app() -> FastAPI:
         correlation_id_var.set(correlation_id)
         try:
             response = await call_next(request)
+        except (SQLAlchemyError, RedisError, OSError) as exc:
+            # Infrastructure unavailability is not a server bug: report it as
+            # 503 (retryable) instead of a misleading 500. Narrow DB classes
+            # only — programming errors still surface as 500 below.
+            if isinstance(exc, (InterfaceError, OperationalError, RedisError, OSError)):
+                logger.error(
+                    "infrastructure unavailable",
+                    extra=log_extra(method=request.method, path=request.url.path, error=str(exc)),
+                )
+                return JSONResponse(
+                    status_code=503,
+                    content={"detail": "a required service is temporarily unavailable"},
+                )
+            logger.exception(
+                "database error", extra=log_extra(method=request.method, path=request.url.path)
+            )
+            return JSONResponse(status_code=500, content={"detail": "database error"})
         except Exception:
             logger.exception(
                 "unhandled error", extra=log_extra(method=request.method, path=request.url.path)

@@ -19,6 +19,7 @@ from redis.asyncio import Redis
 
 from app.core.logging import log_extra
 from app.integrations.events import TERMINAL_EVENTS, event_channel
+from app.integrations.queue import QueueNotAvailableError
 from app.integrations.redis import get_redis
 from app.schemas.workflow import (
     WorkflowCreatedResponse,
@@ -45,6 +46,11 @@ async def create_workflow(data: WorkflowCreateRequest) -> WorkflowCreatedRespons
         return await WorkflowService().create_workflow(data)
     except ProjectNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except QueueNotAvailableError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="workflow queue is unavailable; retry later",
+        ) from None
 
 
 @router.get("/{workflow_id}", response_model=WorkflowDetailResponse)
@@ -63,6 +69,11 @@ async def resume_workflow(workflow_id: UUID) -> WorkflowDetailResponse:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except WorkflowNotResumableError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except QueueNotAvailableError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="workflow queue is unavailable; retry later",
+        ) from None
 
 
 @router.websocket("/{workflow_id}/events")
