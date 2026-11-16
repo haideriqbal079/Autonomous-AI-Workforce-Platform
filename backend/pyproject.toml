@@ -11,6 +11,10 @@ dependencies = [
     "alembic>=1.14",
     "pydantic>=2.10",
     "pydantic-settings>=2.6",
+    "httpx>=0.28",
+    "langgraph>=0.6",
+    "langgraph-checkpoint-postgres>=2.0",
+    "psycopg[binary]>=3.2",
     "redis>=5.2",
     "arq>=0.26",
     "greenlet>=3.1",
@@ -19,11 +23,15 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pytest>=8.3",
-    "pytest-asyncio>=0.24",
+    # 1.5.0 breaks async fixtures that depend on session-scoped sync fixtures
+    # ("Runner.run() cannot be called from a running event loop"); revisit when
+    # upstream fixes the scoped-runner interaction with testcontainers fixtures.
+    "pytest-asyncio>=0.24,<1.5",
     "httpx>=0.28",
     "ruff>=0.8",
     "mypy>=1.13",
     "testcontainers[postgres]>=4.8",
+    "types-redis>=4.6",
 ]
 
 [build-system]
@@ -50,4 +58,7 @@ exclude = ["alembic/"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
-markers = ["integration: tests that need Docker (postgres/redis containers)"]
+markers = [
+    "integration: tests that need Docker (postgres/redis containers)",
+    "eval: golden-task agent-quality cases (need real LLM credentials; not run in CI gate)",
+]

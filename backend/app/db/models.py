@@ -58,9 +58,7 @@ class Project(Base, TimestampMixin):
     id: Mapped[UUID] = mapped_column(Uuid(), primary_key=True, default=uuid4)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
-    owner_id: Mapped[UUID] = mapped_column(
-        ForeignKey("users.id", ondelete="RESTRICT"), index=True
-    )
+    owner_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), index=True)
 
     owner: Mapped[User] = relationship(lazy="raise")
     workflows: Mapped[list["Workflow"]] = relationship(back_populates="project", lazy="raise")
@@ -80,6 +78,11 @@ class Workflow(Base, TimestampMixin):
     )
     budget: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
     spend: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
+    # Original run inputs (goal derivation, supplied context) so the worker can
+    # rebuild graph input on resume even if the job was lost — the Postgres
+    # checkpoint covers everything after the first superstep, this covers the
+    # window before it. Never contains secrets.
+    inputs: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
 
     project: Mapped[Project] = relationship(back_populates="workflows", lazy="raise")
     tasks: Mapped[list["Task"]] = relationship(back_populates="workflow", lazy="raise")
@@ -155,11 +158,16 @@ class LlmCall(Base):
     agent_run_id: Mapped[UUID] = mapped_column(
         ForeignKey("agent_runs.id", ondelete="CASCADE"), index=True
     )
+    provider: Mapped[str | None] = mapped_column(String(40))
     model: Mapped[str] = mapped_column(String(120), nullable=False)
     prompt_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     completion_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     cost_usd: Mapped[float | None] = mapped_column(Numeric(12, 6))
     latency_ms: Mapped[int | None] = mapped_column(Integer)
+    # success | error — never guess usage: stays 0/None when the provider
+    # fails before returning usage.
+    status: Mapped[str] = mapped_column(String(20), default="success", nullable=False)
+    error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
     )

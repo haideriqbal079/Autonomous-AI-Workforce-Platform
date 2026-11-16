@@ -16,7 +16,7 @@ React SPA ──REST + WebSocket──▶ FastAPI (API service)
                           Worker service (LangGraph runtime)
                             │           │            │
                             ▼           ▼            ▼
-                      OpenRouter     MCP servers   Docker sandbox
+                      LlmGateway     MCP servers   Docker sandbox
                       (LLM calls)    (tools)       (generated code exec)
 ```
 
@@ -29,7 +29,7 @@ Three deployable units: **api**, **worker**, plus the frontend static build. Eve
 | Service topology | **Modular monolith** (API + worker), not microservices | Agents share one state schema, one LLM gateway, one tool registry. Microservices would add network + serialization cost to every agent hop with no scaling benefit at this stage. Agent packages are isolated so they *can* be split out later. |
 | Orchestration | **LangGraph** with the **Postgres checkpointer** | Workflows are long-running (minutes) and must survive worker restarts. Checkpointing gives durability and native `interrupt()` for human approval gates. Rejected: ad-hoc asyncio state machines (no durability), heavy workflow engines (Airflow/Temporal — overkill, poor LLM-native ergonomics). |
 | Background execution | **arq** (async-native, Redis-based) | Long agent tasks must not block API event loop. arq is asyncio-native, matching async FastAPI/LangGraph; Celery would force `asyncio.run()` wrappers everywhere. Revisit only if background feature needs (cron, routing) grow beyond arq. |
-| LLM access | **OpenRouter behind a single `LlmGateway` module** | One place for model routing, retries, cost accounting, fallbacks. **Agents never call OpenRouter directly** — they receive a gateway instance. Per-agent model selection is config, not code. |
+| LLM access | **OpenAI-compatible `LlmGateway` module; Groq is the initial provider** (`https://api.groq.com/openai/v1`) | One place for model routing, retries, cost accounting, fallbacks. **Agents never call a provider directly** — they receive a gateway instance. Per-agent model selection is config, not code. Provider (Groq today; OpenRouter/OpenAI later), base URL and model are env-configurable, so switching is configuration, not code. |
 | Tool access | **MCP** via a Python MCP client with per-agent allowlists | See `docs/TOOLS_AND_MCP.md`. |
 | Code execution | **Docker sandbox runner** | Any code the Software Engineer produces runs in an ephemeral container: no network, CPU/mem/time caps, output captured as artifacts. Never executed in-process. |
 | Frontend | **React + Vite + TypeScript** | Vite for build speed; TS mandatory — agent payloads are strongly typed and the frontend mirrors backend Pydantic schemas. |

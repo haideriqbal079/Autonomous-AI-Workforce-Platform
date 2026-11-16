@@ -6,7 +6,7 @@ Enterprise-grade multi-agent AI platform where specialized AI agents (project ma
 
 ## Stack
 
-FastAPI (async) · SQLAlchemy 2.0 + Alembic · PostgreSQL 16 · Redis 7 · arq workers · React 18 + Vite + TypeScript · Docker · OpenRouter (Phase 1+)
+FastAPI (async) · SQLAlchemy 2.0 + Alembic · PostgreSQL 16 · Redis 7 · arq workers · React 18 + Vite + TypeScript · Docker · Groq via `LlmGateway` (Phase 1+; OpenRouter/OpenAI addable via config)
 
 ## Quickstart (Docker)
 

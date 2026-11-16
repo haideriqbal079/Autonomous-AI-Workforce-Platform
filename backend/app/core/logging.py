@@ -17,7 +17,16 @@ correlation_id_var: contextvars.ContextVar[str] = contextvars.ContextVar(
 )
 
 # Values that must never appear in logs even if logged by mistake.
-_REDACTED_KEYS = {"password", "token", "api_key", "secret", "authorization", "openrouter_api_key"}
+_REDACTED_KEYS = {
+    "password",
+    "token",
+    "api_key",
+    "secret",
+    "authorization",
+    "groq_api_key",
+    "openrouter_api_key",
+    "openai_api_key",
+}
 
 
 class JsonFormatter(logging.Formatter):

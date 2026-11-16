@@ -8,7 +8,7 @@ Repo scaffolding: backend FastAPI skeleton + config, Alembic + full documented s
 **Exit**: `docker compose up` → user sees an empty projects list and can create projects; health checks green; CI green.
 
 ## Phase 1 — Vertical slice: Orchestrator + one agent
-LangGraph supervisor graph with Postgres checkpointer; OpenRouter `LlmGateway` with cost accounting; **Research Analyst only**; workflow lifecycle API (`create → run → events via WebSocket → completed`); artifacts written by reference; frontend workflow detail view with live event stream.
+LangGraph supervisor graph with Postgres checkpointer; `LlmGateway` (Groq first; provider-agnostic) with cost accounting; **Research Analyst only**; workflow lifecycle API (`create → run → events via WebSocket → completed`); artifacts written by reference; frontend workflow detail view with live event stream.
 **Exit**: a user submits a research goal and watches a real multi-step research workflow complete, resumable across a worker restart (checkpoint proven by killing the worker mid-run).
 
 ## Phase 2 — Planning + second specialist + approvals

@@ -1,0 +1,126 @@
+"""Workflow lifecycle endpoints: create, detail, resume, and the live event
+WebSocket. Thin controllers — all logic lives in ``services/workflows.py``.
+
+WebSocket contract (docs/DATA_MODEL.md): replay ``audit_log`` rows for the
+workflow, then forward live messages from ``wf:{id}:events``; dedupe by audit
+row id so the snapshot→subscribe overlap emits each event exactly once. The
+socket closes after the terminal event (``research_completed``/``research_failed``).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any
+from uuid import UUID
+
+from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, status
+from redis.asyncio import Redis
+
+from app.core.logging import log_extra
+from app.integrations.events import TERMINAL_EVENTS, event_channel
+from app.integrations.redis import get_redis
+from app.schemas.workflow import (
+    WorkflowCreatedResponse,
+    WorkflowCreateRequest,
+    WorkflowDetailResponse,
+)
+from app.services.workflows import (
+    ProjectNotFoundError,
+    WorkflowNotFoundError,
+    WorkflowNotResumableError,
+    WorkflowService,
+)
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/workflows", tags=["workflows"])
+
+
+@router.post("", response_model=WorkflowCreatedResponse, status_code=status.HTTP_201_CREATED)
+async def create_workflow(data: WorkflowCreateRequest) -> WorkflowCreatedResponse:
+    """Create a research workflow and enqueue it for the worker (202-style:
+    returns immediately; progress arrives on the events WebSocket)."""
+    try:
+        return await WorkflowService().create_workflow(data)
+    except ProjectNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.get("/{workflow_id}", response_model=WorkflowDetailResponse)
+async def get_workflow(workflow_id: UUID) -> WorkflowDetailResponse:
+    try:
+        return await WorkflowService().get_workflow(workflow_id)
+    except WorkflowNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.post("/{workflow_id}/resume", response_model=WorkflowDetailResponse)
+async def resume_workflow(workflow_id: UUID) -> WorkflowDetailResponse:
+    try:
+        return await WorkflowService().resume_workflow(workflow_id)
+    except WorkflowNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except WorkflowNotResumableError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+
+@router.websocket("/{workflow_id}/events")
+async def workflow_events(websocket: WebSocket, workflow_id: UUID) -> None:
+    """Live workflow event stream: audit replay + Redis pub/sub, deduped."""
+    await websocket.accept()
+    try:
+        await WorkflowService().get_workflow(workflow_id)  # 404 guard
+    except WorkflowNotFoundError:
+        await websocket.close(code=4404, reason="workflow not found")
+        return
+
+    redis: Redis[Any] = get_redis()
+    pubsub = redis.pubsub()
+    await pubsub.subscribe(event_channel(workflow_id))
+    seen: set[str] = set()
+    try:
+        # Replay after subscribing: the dedupe set absorbs any event that lands
+        # on the channel between subscribe and the audit snapshot.
+        audits = await _list_audit_events(workflow_id)
+        for audit in audits:
+            seen.add(str(audit.id))
+            await websocket.send_json(
+                {
+                    "id": str(audit.id),
+                    "event_type": audit.event_type,
+                    "payload": audit.payload,
+                    "created_at": audit.created_at.isoformat(),
+                }
+            )
+        if any(a.event_type in TERMINAL_EVENTS for a in audits):
+            await websocket.close()
+            return
+        while True:
+            message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=5.0)
+            if message is None or message["type"] != "message":
+                continue
+            envelope = json.loads(message["data"])
+            event_id = str(envelope.get("id"))
+            if event_id in seen:
+                continue
+            seen.add(event_id)
+            await websocket.send_json(envelope)
+            if envelope.get("event_type") in TERMINAL_EVENTS:
+                await websocket.close()
+                return
+    except WebSocketDisconnect:
+        logger.info(
+            "event stream client disconnected",
+            extra=log_extra(workflow_id=str(workflow_id)),
+        )
+    finally:
+        await pubsub.close()
+
+
+async def _list_audit_events(workflow_id: UUID):  # type: ignore[no-untyped-def]
+    from app.db.repositories.research import ResearchRunRepository
+    from app.db.session import get_session_factory
+
+    async with get_session_factory()() as session:
+        return await ResearchRunRepository(session).list_audit_events(workflow_id)

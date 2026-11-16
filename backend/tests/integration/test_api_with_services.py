@@ -20,8 +20,18 @@ async def migrated_client(integration_client: AsyncClient) -> AsyncClient:
 
 async def test_migrations_create_all_documented_tables(migrated_client: AsyncClient) -> None:
     expected = {
-        "users", "projects", "workflows", "tasks", "artifacts", "task_artifacts",
-        "agent_runs", "llm_calls", "tool_calls", "approvals", "audit_log", "mcp_tools",
+        "users",
+        "projects",
+        "workflows",
+        "tasks",
+        "artifacts",
+        "task_artifacts",
+        "agent_runs",
+        "llm_calls",
+        "tool_calls",
+        "approvals",
+        "audit_log",
+        "mcp_tools",
         "alembic_version",
     }
     async with get_session_factory()() as session:

@@ -11,11 +11,14 @@ from app.workers import tasks
 
 
 class WorkerSettings:
-    functions = [tasks.ping, tasks.check_database]
+    functions = [tasks.ping, tasks.check_database, tasks.run_workflow, tasks.resume_workflow]
     on_startup = tasks.startup
     on_shutdown = tasks.shutdown
     max_jobs = 10
-    job_timeout = 600  # agent runs can be long; Phase 1 revisits per-task timeouts
+    job_timeout = 600  # agent runs can be long
+    # Failed jobs retry with backoff; each retry resumes from the Postgres
+    # checkpoint (see tasks.MAX_JOB_TRIES for the failure-marking contract).
+    max_tries = tasks.MAX_JOB_TRIES
     health_check_interval = 30
     redis_settings: RedisSettings  # assigned below from env config (no hardcoded secrets)
 

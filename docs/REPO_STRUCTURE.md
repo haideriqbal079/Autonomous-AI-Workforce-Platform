@@ -25,7 +25,7 @@ backend/
       qa_engineer/
       code_reviewer/
     integrations/
-      openrouter.py          # LlmGateway: routing, retries, cost accounting
+      llm_gateway.py         # LlmGateway: provider-agnostic LLM access — routing, retries, cost accounting
       mcp_client.py          # MCP connection + allowlist enforcement
       sandbox.py             # Docker sandbox runner client
     workers/
@@ -57,5 +57,5 @@ Boundary rules (enforced in review; candidates for an import-linter config later
 
 - `agents/<name>/` may import only from `agents/shared/`, `schemas/`, `db/repositories/`, and `integrations/` — never from another agent's package and never from `api/`.
 - `api/` routers never contain agent or LLM logic; they delegate to `services/`.
-- All LLM access goes through `integrations/openrouter.py`; all tool access through the tool registry. No `httpx` calls to OpenRouter from anywhere else.
+- All LLM access goes through `integrations/llm_gateway.py` (Groq as the initial provider; OpenAI-compatible, provider-agnostic); all tool access through the tool registry. No `httpx` calls to an LLM provider from anywhere else, and no agent imports a provider SDK.
 - Frontend mirrors backend response schemas; regenerate the typed API client on schema change rather than hand-editing.

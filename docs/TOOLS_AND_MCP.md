@@ -25,7 +25,7 @@ Anything that leaves the system boundary (email, Slack, external APIs, writes ou
 - The **sandbox is not "just another tool"**: it is a hard execution boundary. `integrations/sandbox.py` enforces image pinning, no network, resource caps, timeouts, and captures stdout/stderr/exit code/files as artifacts. Agents only ever see a client API, never Docker directly.
 - Adding a capability = add/enable an MCP server + allowlist row + risk classification. No agent code changes — that is the point of the MCP boundary.
 
-## OpenRouter (LLM) strategy
+## LLM provider strategy (Groq, via `LlmGateway`)
 
-- Single `LlmGateway` (see `docs/ARCHITECTURE.md` §2): per-agent model config, JSON/structured-output enforcement for schema-validated steps, retries with backoff, fallback model per agent, hard per-workflow cost caps that fail loudly.
+- Single `LlmGateway` (see `docs/ARCHITECTURE.md` §2): provider-agnostic OpenAI-compatible client — **Groq is the initial provider** (`https://api.groq.com/openai/v1`, `GROQ_API_KEY`/`GROQ_BASE_URL`/`GROQ_MODEL` env vars); per-agent model config, JSON/structured-output enforcement for schema-validated steps, retries with backoff, fallback model per agent, hard per-workflow cost caps that fail loudly. OpenRouter/OpenAI can be added later via configuration only — agents never import a provider SDK.
 - All calls logged to `llm_calls` with token and cost accounting; gateway exposes spend-per-workflow used by the budget policy.

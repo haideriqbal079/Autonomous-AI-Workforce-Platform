@@ -1,0 +1,133 @@
+"""Workflow lifecycle service: create → run → events → completed.
+
+The API process only creates rows and enqueues worker jobs; execution lives in
+``services/workflow_runner.py`` (worker process). Event delivery is the
+WebSocket in ``api/workflows.py``, which replays audit rows and forwards the
+Redis channel.
+"""
+
+from __future__ import annotations
+
+import logging
+from uuid import UUID
+
+from app.core.logging import log_extra
+from app.db.models import Workflow
+from app.db.repositories.projects import ProjectRepository
+from app.db.repositories.research import ResearchRunRepository
+from app.db.session import get_session_factory
+from app.integrations import locks
+from app.integrations.queue import get_queue
+from app.integrations.redis import get_redis
+from app.schemas.research import LlmUsage
+from app.schemas.workflow import (
+    AgentRunRead,
+    ArtifactRead,
+    TaskRead,
+    WorkflowCreatedResponse,
+    WorkflowCreateRequest,
+    WorkflowDetailResponse,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class WorkflowNotFoundError(Exception):
+    """The workflow does not exist."""
+
+
+class ProjectNotFoundError(Exception):
+    """The referenced project does not exist."""
+
+
+class WorkflowNotResumableError(Exception):
+    """Resume requested for a finished workflow or while a worker holds the lock."""
+
+
+class WorkflowService:
+    async def create_workflow(self, data: WorkflowCreateRequest) -> WorkflowCreatedResponse:
+        """Create the chain (workflow `planning` + task `ready`) and enqueue
+        the worker job. Returns before any agent work has happened."""
+        factory = get_session_factory()
+        async with factory() as session:
+            project = await ProjectRepository(session).get(data.project_id)
+            if project is None:
+                raise ProjectNotFoundError(f"project {data.project_id} not found")
+            repo = ResearchRunRepository(session)
+            workflow = await repo.create_workflow(
+                project.id,
+                data.goal,
+                status="planning",
+                inputs={"question": data.goal, "context": data.context},
+            )
+            task = await repo.create_ready_task(workflow.id, data.goal)
+            await repo.append_audit(
+                workflow.id,
+                "user",
+                "workflow_created",
+                {"task_id": str(task.id)},
+            )
+            await session.commit()
+            workflow_id = workflow.id
+            task_id = task.id
+
+        await get_queue().enqueue_job("run_workflow", str(workflow_id))
+        logger.info(
+            "workflow created and queued",
+            extra=log_extra(workflow_id=str(workflow_id), project_id=str(data.project_id)),
+        )
+        return WorkflowCreatedResponse(workflow_id=workflow_id, task_id=task_id, status="planning")
+
+    async def get_workflow(self, workflow_id: UUID) -> WorkflowDetailResponse:
+        detail = await ResearchRunRepository(get_session_factory()()).get_workflow_detail(
+            workflow_id
+        )
+        if detail is None:
+            raise WorkflowNotFoundError(f"workflow {workflow_id} not found")
+        workflow: Workflow = detail["workflow"]
+        usage = detail["usage"]
+        return WorkflowDetailResponse(
+            id=workflow.id,
+            project_id=workflow.project_id,
+            goal=workflow.goal,
+            status=workflow.status,
+            tasks=[TaskRead.model_validate(t, from_attributes=True) for t in detail["tasks"]],
+            agent_runs=[
+                AgentRunRead.model_validate(r, from_attributes=True) for r in detail["agent_runs"]
+            ],
+            artifacts=[
+                ArtifactRead.model_validate(a, from_attributes=True) for a in detail["artifacts"]
+            ],
+            usage=LlmUsage(**usage),
+            lock_held=await self._lock_held(workflow_id),
+        )
+
+    async def resume_workflow(self, workflow_id: UUID) -> WorkflowDetailResponse:
+        """Re-enqueue a workflow that died mid-run. Refuses finished workflows
+        and workflows whose lock is still held by a live worker."""
+        factory = get_session_factory()
+        async with factory() as session:
+            repo = ResearchRunRepository(session)
+            workflow = await repo.get_workflow(workflow_id)
+            if workflow is None:
+                raise WorkflowNotFoundError(f"workflow {workflow_id} not found")
+            if workflow.status in ("completed", "cancelled"):
+                raise WorkflowNotResumableError(
+                    f"workflow {workflow_id} is {workflow.status} and cannot be resumed"
+                )
+            lock_held = await self._lock_held(workflow_id)
+            if lock_held:
+                raise WorkflowNotResumableError(
+                    "a worker still holds the lock; wait for it to expire"
+                )
+            await repo.append_audit(workflow_id, "user", "workflow_resume_requested", {})
+            await session.commit()
+
+        await get_queue().enqueue_job("resume_workflow", str(workflow_id))
+        logger.info("workflow resume queued", extra=log_extra(workflow_id=str(workflow_id)))
+        return await self.get_workflow(workflow_id)
+
+    @staticmethod
+    async def _lock_held(workflow_id: UUID) -> bool:
+        # No token here — we only probe existence (exists() can't fake a CAS).
+        return bool(await get_redis().exists(locks.workflow_lock_key(workflow_id)))

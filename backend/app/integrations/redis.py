@@ -33,7 +33,9 @@ def get_redis() -> Redis[Any]:
 async def close_redis() -> None:
     global _pool, _client
     if _client is not None:
-        await _client.close()
+        # aclose() is the current API (close() is deprecated since redis 5.0.1);
+        # types-redis 4.6 stubs predate it, hence the narrow ignore.
+        await _client.aclose()  # type: ignore[attr-defined]
     if _pool is not None:
         await _pool.disconnect()
     _client = None

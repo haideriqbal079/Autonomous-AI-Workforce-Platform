@@ -86,23 +86,28 @@ def run_migrations() -> None:
 
 
 @pytest_asyncio.fixture
-async def integration_client(
-    postgres_container, redis_container
-) -> AsyncIterator[AsyncClient]:  # type: ignore[no-untyped-def]
+async def integration_services(postgres_container, redis_container):  # type: ignore[no-untyped-def]
+    """Point cached settings at the containers, run migrations, and manage
+    engine/redis lifecycles. Shared by API tests and worker-side tests."""
     settings = get_settings()
     original = (settings.database_url, settings.redis_url)
     settings.database_url = postgres_container.get_connection_url(driver="asyncpg")
-    settings.redis_url = (
-        f"redis://{redis_container.get_container_host_ip()}:{redis_container.get_exposed_port(6379)}/0"
-    )
+    settings.redis_url = f"redis://{redis_container.get_container_host_ip()}:{redis_container.get_exposed_port(6379)}/0"
     try:
         init_engine()
         init_redis()
         run_migrations()
-        app = create_app()
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-            yield ac
+        yield
     finally:
         await close_redis()
         await dispose_engine()
         settings.database_url, settings.redis_url = original
+
+
+@pytest_asyncio.fixture
+async def integration_client(
+    integration_services: None,
+) -> AsyncIterator[AsyncClient]:
+    app = create_app()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        yield ac

@@ -1,19 +1,47 @@
 """Background task functions for the arq worker.
 
-Phase 0 ships infrastructure smoke tasks only. Workflow execution tasks
-(``run_workflow``, ``resume_workflow``) arrive with Phase 1.
+Phase 1 adds the workflow execution tasks. ``run_workflow`` is enqueued by the
+API; on failure arq retries the job (``max_tries``) and every attempt after
+the first resumes the LangGraph run from its Postgres checkpoint with a
+``None`` input. A killed worker's in-flight job is re-delivered on restart,
+which is what makes the "resumable across a worker restart" exit criterion
+real: the checkpoint survives the process, the lock TTL bounds takeover time.
 """
 
 import logging
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy import text
 
+from app.agents.research_analyst.schemas import (
+    Analysis,
+    Finding,
+    ResearchPlan,
+    ResearchReport,
+    Understanding,
+)
 from app.core.logging import log_extra, setup_logging
 from app.db.session import get_session_factory, init_engine
+from app.integrations import checkpoint as checkpoint_mod
 from app.integrations.redis import close_redis, init_redis
+from app.services.workflow_runner import WorkflowNotFoundError, WorkflowRunner
 
 logger = logging.getLogger(__name__)
+
+# Pydantic state types the checkpoint serializer may reconstruct when a
+# resumed run reads back its own state (docs/DATA_MODEL.md: thread = workflow).
+RESEARCH_STATE_TYPES: tuple[type, ...] = (
+    Understanding,
+    ResearchPlan,
+    Finding,
+    Analysis,
+    ResearchReport,
+)
+
+# Keep in sync with WorkerSettings.max_tries: the runner only marks a workflow
+# failed on the last retry, so earlier attempts can resume from checkpoints.
+MAX_JOB_TRIES = 3
 
 
 async def ping(ctx: dict[str, Any]) -> str:
@@ -28,13 +56,40 @@ async def check_database(ctx: dict[str, Any]) -> bool:
         return bool(result.scalar_one())
 
 
+async def run_workflow(ctx: dict[str, Any], workflow_id: str) -> str:
+    """Execute (or resume) one research workflow. First run claims the row;
+    later attempts continue from the last checkpoint."""
+    return await _execute(ctx, workflow_id)
+
+
+async def resume_workflow(ctx: dict[str, Any], workflow_id: str) -> str:
+    """Resume a workflow that died mid-run (manual re-enqueue or recovery)."""
+    return await _execute(ctx, workflow_id)
+
+
+async def _execute(ctx: dict[str, Any], workflow_id: str) -> str:
+    try:
+        await WorkflowRunner(UUID(workflow_id)).run(final_attempt=_is_final_attempt(ctx))
+        return "completed"
+    except WorkflowNotFoundError:
+        logger.warning("job for missing workflow", extra=log_extra(workflow_id=workflow_id))
+        return "not_found"
+    # Everything else propagates so arq records the failure and retries.
+
+
+def _is_final_attempt(ctx: dict[str, Any]) -> bool:
+    return int(ctx.get("job_try", 1)) >= MAX_JOB_TRIES
+
+
 async def startup(ctx: dict[str, Any]) -> None:
     setup_logging()
     init_engine()
     init_redis()
+    await checkpoint_mod.init_checkpointer(serde=checkpoint_mod.build_serde(RESEARCH_STATE_TYPES))
     logger.info("worker started", extra=log_extra(worker_id=ctx.get("worker_id", "unknown")))
 
 
 async def shutdown(ctx: dict[str, Any]) -> None:
+    await checkpoint_mod.close_checkpointer()
     await close_redis()
     logger.info("worker stopped")

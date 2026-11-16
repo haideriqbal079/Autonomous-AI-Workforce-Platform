@@ -15,10 +15,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app import __version__
-from app.api import health, projects
+from app.agents.shared.registry import close_agents, init_agents
+from app.api import health, projects, research, workflows
 from app.core.config import get_settings
 from app.core.logging import correlation_id_var, log_extra, setup_logging
 from app.db.session import dispose_engine, init_engine
+from app.integrations.queue import close_queue, init_queue
 from app.integrations.redis import close_redis, init_redis
 
 logger = logging.getLogger(__name__)
@@ -30,11 +32,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     init_engine()
     init_redis()
+    init_agents()
+    await init_queue()
     logger.info(
         "startup complete",
         extra=log_extra(environment=settings.environment, version=__version__),
     )
     yield
+    await close_agents()
+    await close_queue()
     await close_redis()
     await dispose_engine()
     logger.info("shutdown complete")
@@ -79,6 +85,8 @@ def create_app() -> FastAPI:
 
     app.include_router(health.router)
     app.include_router(projects.router)
+    app.include_router(research.router)
+    app.include_router(workflows.router)
     return app
 
 

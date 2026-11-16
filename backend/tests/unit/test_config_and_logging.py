@@ -29,8 +29,13 @@ def test_get_settings_is_cached() -> None:
 def test_secret_keys_are_redacted() -> None:
     formatter = JsonFormatter()
     record = logging.LogRecord(
-        name="test", level=logging.INFO, pathname=__file__, lineno=1,
-        msg="msg", args=(), exc_info=None,
+        name="test",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=1,
+        msg="msg",
+        args=(),
+        exc_info=None,
     )
     record.extra_fields = {"api_key": "sk-super-secret", "workflow_id": "abc"}  # type: ignore[attr-defined]
     out = formatter.format(record)
