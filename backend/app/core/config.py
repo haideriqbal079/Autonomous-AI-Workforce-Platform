@@ -45,6 +45,17 @@ class Settings(BaseSettings):
     # Per-agent model overrides (registry falls back to the provider default
     # model when unset). Add one field per agent as agents land.
     research_analyst_model: str | None = None
+    project_manager_model: str | None = None
+
+    # Orchestrator policy (docs/ARCHITECTURE.md §5: config-driven defaults).
+    # Tasks retry per ``max_task_retries`` attempts before the PM replans;
+    # replanning is bounded by ``max_replans`` before escalation to a human.
+    max_parallel_tasks: int = 3
+    max_task_retries: int = 3
+    max_replans: int = 2
+    # Default per-workflow token cap the gateway enforces (workflows.budget
+    # ``max_tokens``); exceeding it fails the workflow WITH a report.
+    workflow_max_total_tokens: int = 200_000
 
     @field_validator("log_level", mode="after")
     @classmethod

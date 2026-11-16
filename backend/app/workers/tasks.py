@@ -1,11 +1,12 @@
 """Background task functions for the arq worker.
 
-Phase 1 adds the workflow execution tasks. ``run_workflow`` is enqueued by the
-API; on failure arq retries the job (``max_tries``) and every attempt after
-the first resumes the LangGraph run from its Postgres checkpoint with a
+Phase 2 executes the full supervisor workflow: ``run_workflow`` is enqueued
+by the API; on failure arq retries the job (``max_tries``) and every attempt
+after the first resumes the LangGraph run from its Postgres checkpoint with a
 ``None`` input. A killed worker's in-flight job is re-delivered on restart,
-which is what makes the "resumable across a worker restart" exit criterion
-real: the checkpoint survives the process, the lock TTL bounds takeover time.
+which is what makes resumability real: the checkpoint survives the process,
+the lock TTL bounds takeover time, and a workflow parked on a human approval
+stays parked until the approvals API enqueues ``resume_workflow``.
 """
 
 import logging
@@ -14,6 +15,7 @@ from uuid import UUID
 
 from sqlalchemy import text
 
+from app.agents.project_manager.schemas import PlannedTask, TaskPlan
 from app.agents.research_analyst.schemas import (
     Analysis,
     Finding,
@@ -31,7 +33,9 @@ logger = logging.getLogger(__name__)
 
 # Pydantic state types the checkpoint serializer may reconstruct when a
 # resumed run reads back its own state (docs/DATA_MODEL.md: thread = workflow).
-RESEARCH_STATE_TYPES: tuple[type, ...] = (
+ORCHESTRATOR_STATE_TYPES: tuple[type, ...] = (
+    TaskPlan,
+    PlannedTask,
     Understanding,
     ResearchPlan,
     Finding,
@@ -57,8 +61,8 @@ async def check_database(ctx: dict[str, Any]) -> bool:
 
 
 async def run_workflow(ctx: dict[str, Any], workflow_id: str) -> str:
-    """Execute (or resume) one research workflow. First run claims the row;
-    later attempts continue from the last checkpoint."""
+    """Execute (or resume) one workflow: plan → approve → execute → finish.
+    First run claims the row; later attempts continue from the last checkpoint."""
     return await _execute(ctx, workflow_id)
 
 
@@ -85,7 +89,9 @@ async def startup(ctx: dict[str, Any]) -> None:
     setup_logging()
     init_engine()
     init_redis()
-    await checkpoint_mod.init_checkpointer(serde=checkpoint_mod.build_serde(RESEARCH_STATE_TYPES))
+    await checkpoint_mod.init_checkpointer(
+        serde=checkpoint_mod.build_serde(ORCHESTRATOR_STATE_TYPES)
+    )
     logger.info("worker started", extra=log_extra(worker_id=ctx.get("worker_id", "unknown")))
 
 

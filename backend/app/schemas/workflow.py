@@ -23,7 +23,8 @@ class WorkflowCreateRequest(BaseModel):
 
 class WorkflowCreatedResponse(BaseModel):
     workflow_id: UUID
-    task_id: UUID
+    # None until the Project Manager's plan creates tasks (Phase 2 lifecycle).
+    task_id: UUID | None = None
     status: str
 
 
@@ -33,6 +34,17 @@ class TaskRead(BaseModel):
     status: str
     assigned_agent: str
     attempt: int
+    description: str | None = None
+    acceptance_criteria: list[str] = []
+    depends_on: list[UUID] = []
+
+
+class PlanRead(BaseModel):
+    """The workflow's current plan artifact (PM's task DAG by reference)."""
+
+    revision: int
+    path: str
+    summary: str | None = None
 
 
 class AgentRunRead(BaseModel):
@@ -59,6 +71,7 @@ class WorkflowDetailResponse(BaseModel):
     goal: str
     status: str
     tasks: list[TaskRead]
+    plan: PlanRead | None = None
     agent_runs: list[AgentRunRead]
     artifacts: list[ArtifactRead]
     usage: LlmUsage

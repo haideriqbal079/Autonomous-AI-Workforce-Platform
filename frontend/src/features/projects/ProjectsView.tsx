@@ -68,6 +68,9 @@ export default function ProjectsView({
     <main style={{ fontFamily: "system-ui, sans-serif", maxWidth: 720, margin: "2rem auto", padding: "0 1rem" }}>
       <h1>Autonomous AI Workforce Platform</h1>
       <p>
+        <a href="#/approvals">Approval inbox →</a>
+      </p>
+      <p>
         API <strong>{health?.version ?? "…"}</strong> · environment{" "}
         <strong>{health?.environment ?? "…"}</strong> ·{" "}
         <span style={{ color: ready ? "green" : "crimson" }}>

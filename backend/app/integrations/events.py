@@ -23,7 +23,13 @@ from app.core.logging import log_extra
 
 logger = logging.getLogger(__name__)
 
-TERMINAL_EVENTS = ("research_completed", "research_failed")
+TERMINAL_EVENTS = (
+    "research_completed",
+    "research_failed",
+    "workflow_completed",
+    "workflow_failed",
+    "workflow_cancelled",
+)
 
 # Event types published on the channel (audit_log.event_type uses the same
 # vocabulary so replay and live messages are indistinguishable).
@@ -31,8 +37,15 @@ EVENT_WORKFLOW_CREATED = "workflow_created"
 EVENT_WORKFLOW_STARTED = "workflow_started"
 EVENT_NODE_STARTED = "node_started"
 EVENT_NODE_COMPLETED = "node_completed"
+EVENT_PLAN_CREATED = "plan_created"
+EVENT_TASK_STARTED = "task_started"
+EVENT_TASK_COMPLETED = "task_completed"
+EVENT_TASK_FAILED = "task_failed"
+EVENT_APPROVAL_REQUESTED = "approval_requested"
+EVENT_APPROVAL_DECIDED = "approval_decided"
 EVENT_WORKFLOW_COMPLETED = "research_completed"
 EVENT_WORKFLOW_FAILED = "research_failed"
+EVENT_WORKFLOW_CANCELLED = "workflow_cancelled"
 
 
 def event_channel(workflow_id: Any) -> str:

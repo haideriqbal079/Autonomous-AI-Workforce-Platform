@@ -10,10 +10,12 @@ Repo scaffolding: backend FastAPI skeleton + config, Alembic + full documented s
 ## Phase 1 — Vertical slice: Orchestrator + one agent
 LangGraph supervisor graph with Postgres checkpointer; `LlmGateway` (Groq first; provider-agnostic) with cost accounting; **Research Analyst only**; workflow lifecycle API (`create → run → events via WebSocket → completed`); artifacts written by reference; frontend workflow detail view with live event stream.
 **Exit**: a user submits a research goal and watches a real multi-step research workflow complete, resumable across a worker restart (checkpoint proven by killing the worker mid-run).
+**Status: LANDED** (sync slice + arq worker; Research Analyst golden eval in `tests/evals/`).
 
 ## Phase 2 — Planning + second specialist + approvals
 Project Manager agent producing validated task DAGs; DAG scheduler (dependencies, bounded parallelism, retries, replan budget); approval gates via LangGraph `interrupt` + `approvals` API + UI approval inbox; failure → replan → escalate path fully working.
 **Exit**: a goal becomes a PM plan (user-editable), executes across Research Analyst tasks, pauses for a human approval, and completes.
+**Status: LANDED**. Change notes (vs. the Phase 1 text description): workflows are created in `planning` with **no pre-created task** — the PM owns step 1 and its plan persists the task DAG; plan approval decisions accept an optional user-**edited plan** (`edited_plan`, semantically validated, persisted as a new plan revision); planning-time PM LLM calls are cost-attributed via `llm_calls.workflow_id` (migration `0004`); the per-workflow token cap is one shared counter charged by both PM and task gateways; golden eval for the PM in `tests/evals/test_planning_golden.py`.
 
 ## Phase 3 — Builder agents + sandbox + review gates
 Docker sandbox runner; Software Engineer producing code artifacts executed in sandbox; QA Engineer running acceptance tests; Code Reviewer as mandatory gate for code tasks; artifact diff viewer in frontend; MCP client + first servers (`web-search`, `filesystem` scoped, `sandbox-exec`).

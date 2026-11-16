@@ -43,15 +43,29 @@ class ProjectNotFoundError(Exception):
 
 
 class DbLlmCallSink:
-    """Writes each tracking record in its own short transaction (crash-safe)."""
+    """Writes each tracking record in its own short transaction (crash-safe).
 
-    def __init__(self, agent_run_id: UUID, factory: async_sessionmaker[AsyncSession]) -> None:
+    Attribution: ``agent_run_id`` for task-scoped agents, ``workflow_id`` for
+    every call (planning-time calls have no agent run yet) — so per-workflow
+    cost accounting covers all LLM spend.
+    """
+
+    def __init__(
+        self,
+        agent_run_id: UUID | None,
+        factory: async_sessionmaker[AsyncSession],
+        *,
+        workflow_id: UUID | None = None,
+    ) -> None:
         self._agent_run_id = agent_run_id
+        self._workflow_id = workflow_id
         self._factory = factory
 
     async def record(self, record: LlmCallRecord) -> None:
         async with self._factory() as session:
-            await ResearchRunRepository(session).record_llm_call(self._agent_run_id, record)
+            await ResearchRunRepository(session).record_llm_call(
+                self._agent_run_id, record, workflow_id=self._workflow_id
+            )
             await session.commit()
 
 
@@ -66,7 +80,9 @@ class ResearchService:
         factory = get_session_factory()
         workflow, task, agent_run = await self._create_run_chain(factory, data)
         run_id = agent_run.id
-        tracking = TrackingGateway(base_agent.gateway, DbLlmCallSink(run_id, factory))
+        tracking = TrackingGateway(
+            base_agent.gateway, DbLlmCallSink(run_id, factory, workflow_id=workflow.id)
+        )
         # Same agent wiring, but every call now flows through tracking.
         run_agent = ResearchAnalystAgent(
             tracking, model=base_agent.model, temperature=base_agent.temperature

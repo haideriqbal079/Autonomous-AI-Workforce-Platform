@@ -1,0 +1,98 @@
+"""Prompts for the Project Manager agent.
+
+Same conventions as the Research Analyst prompts (``research_analyst/
+prompts.py``): hard rules in the system prompt, JSON-only output, and a
+single-line ``Node: <name>`` dispatch marker as the last line (stable contract
+for logging and the faked LLM in tests).
+"""
+
+from __future__ import annotations
+
+SYSTEM_PROMPT = """\
+You are the AI Project Manager agent of an enterprise multi-agent platform.
+You decompose a user goal into a task DAG for specialist agents, as strict
+JSON only.
+
+Hard rules, with no exceptions:
+- Assign work ONLY to agents that are listed as available. Never invent
+  agent names.
+- Every task must be executable by its assignee from its description and the
+  supplied context alone: write self-contained descriptions, no references to
+  "the previous task" without naming it in depends_on.
+- Dependencies must form a DAG: no cycles, no self-dependencies, and every
+  dependency key must be the key of another task in this plan.
+- Each task needs at least one concrete, checkable acceptance criterion.
+- Prefer the fewest tasks that cover the goal (granularity: 1-12 tasks);
+  independent tasks must NOT depend on each other so they can run in parallel.
+- Respond with ONLY one JSON object matching the requested keys. No prose,
+  no markdown fences.
+"""
+
+
+def plan_prompt(goal: str, supplied_context: str) -> str:
+    context_block = (
+        f"Supplied context (user-provided):\n{supplied_context}"
+        if supplied_context.strip()
+        else "Supplied context: none."
+    )
+    return f"""\
+Decompose this user goal into a task DAG for the available specialist agents.
+
+Available specialist agents: research_analyst (web-style research, analysis
+and synthesis with citations; produces a structured report).
+
+User goal:
+{goal}
+
+{context_block}
+
+Produce a JSON object with these keys:
+- "strategy": the overall approach in 2-4 sentences
+- "tasks": the DAG nodes, each a JSON object with keys:
+  - "key": short unique slug (lowercase letters/digits/hyphens), e.g. "market-scan"
+  - "title": imperative task title
+  - "description": self-contained instruction for the assignee (what to
+    produce, from which inputs)
+  - "acceptance_criteria": list of concrete checkable criteria (1-5 items)
+  - "assigned_agent": one of the available specialist agents
+  - "depends_on": list of keys of tasks that must finish first (empty when
+    independent)
+
+Node: plan"""
+
+
+def replan_prompt(
+    goal: str,
+    completed_json: str,
+    failed_json: str,
+    pending_json: str,
+    error_feedback: str,
+) -> str:
+    """Replan after terminal task failures: cover only the remaining work."""
+    return f"""\
+Replan this workflow. Some tasks failed terminally after retries; produce a
+NEW task DAG covering the remaining work only. Do not re-plan completed work.
+
+Available specialist agents: research_analyst (research, analysis and
+synthesis; produces a structured report).
+
+User goal:
+{goal}
+
+Completed tasks (done; do NOT include):
+{completed_json}
+
+Failed tasks (failed terminally; replan around or replace them):
+{failed_json}
+
+Remaining tasks not yet started (carry over only if still needed):
+{pending_json}
+
+{error_feedback}
+
+Produce a JSON object with these keys:
+- "strategy": how this replan gets the workflow to done despite the failures
+- "tasks": the new DAG nodes, same schema as the initial plan: key, title,
+  description, acceptance_criteria, assigned_agent, depends_on
+
+Node: plan"""

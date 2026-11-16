@@ -18,7 +18,7 @@ from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError
 
 from app import __version__
 from app.agents.shared.registry import close_agents, init_agents
-from app.api import health, projects, research, workflows
+from app.api import approvals, health, projects, research, workflows
 from app.core.config import get_settings
 from app.core.logging import correlation_id_var, log_extra, setup_logging
 from app.db.session import dispose_engine, init_engine
@@ -106,6 +106,7 @@ def create_app() -> FastAPI:
     app.include_router(projects.router)
     app.include_router(research.router)
     app.include_router(workflows.router)
+    app.include_router(approvals.router)
     return app
 
 

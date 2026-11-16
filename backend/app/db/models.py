@@ -155,9 +155,12 @@ class LlmCall(Base):
     __tablename__ = "llm_calls"
 
     id: Mapped[UUID] = mapped_column(Uuid(), primary_key=True, default=uuid4)
-    agent_run_id: Mapped[UUID] = mapped_column(
+    agent_run_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("agent_runs.id", ondelete="CASCADE"), index=True
     )
+    # Workflow-level attribution: set for every call so planning-time calls
+    # (Project Manager, before any task exists) are cost-accounted too.
+    workflow_id: Mapped[UUID | None] = mapped_column(Uuid(), index=True)
     provider: Mapped[str | None] = mapped_column(String(40))
     model: Mapped[str] = mapped_column(String(120), nullable=False)
     prompt_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)

@@ -1,11 +1,18 @@
 import { useEffect, useState } from "react";
 import type { WorkflowCreatedResponse } from "./api/client";
+import ApprovalsView from "./features/approvals/ApprovalsView";
 import ProjectsView from "./features/projects/ProjectsView";
 import WorkflowDetailView from "./features/workflows/WorkflowDetailView";
 
-// Minimal hash router (#/workflows/:id) — no routing dependency yet; swap for
-// a real router when views multiply (Phase 2 approvals inbox etc.).
-function routeFromHash(): { view: "projects" } | { view: "workflow"; id: string } {
+type Route =
+  | { view: "projects" }
+  | { view: "workflow"; id: string }
+  | { view: "approvals" };
+
+// Minimal hash router (#/workflows/:id, #/approvals) — no routing dependency
+// yet; swap for a real router when views multiply.
+function routeFromHash(): Route {
+  if (/^#\/approvals$/.test(window.location.hash)) return { view: "approvals" };
   const match = /^#\/workflows\/([\w-]+)$/.exec(window.location.hash);
   return match ? { view: "workflow", id: match[1] } : { view: "projects" };
 }
@@ -23,6 +30,15 @@ export default function App() {
     return (
       <WorkflowDetailView
         workflowId={route.id}
+        onBack={() => {
+          window.location.hash = "";
+        }}
+      />
+    );
+  }
+  if (route.view === "approvals") {
+    return (
+      <ApprovalsView
         onBack={() => {
           window.location.hash = "";
         }}

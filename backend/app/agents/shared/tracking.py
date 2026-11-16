@@ -45,16 +45,51 @@ class LlmCallSink(Protocol):
     async def record(self, record: LlmCallRecord) -> None: ...
 
 
+class BudgetExceededError(LLMError):
+    """The workflow's token budget is exhausted (gateway-enforced cap).
+
+    Raised AFTER the offending call is recorded, so accounting stays complete.
+    The runner fails the workflow with a report — never silently.
+    """
+
+    def __init__(self, used: int, cap: int) -> None:
+        super().__init__(f"workflow token budget exceeded: {used} tokens used, cap {cap}")
+        self.used = used
+        self.cap = cap
+
+
+@dataclass
+class BudgetTracker:
+    """Mutable per-workflow token counter shared by every TrackingGateway of
+    one run (Project Manager + all task agents charge the same cap)."""
+
+    cap: int
+    used: int = 0
+
+    def charge(self, total_tokens: int) -> None:
+        self.used += total_tokens
+        if self.used > self.cap:
+            raise BudgetExceededError(self.used, self.cap)
+
+
 class TrackingGateway:
     """Pass-through LLM client that records every call to a sink.
 
     Records are also kept in ``calls`` so the caller can aggregate usage
-    without re-reading the database.
+    without re-reading the database. With a ``budget`` tracker set, the shared
+    per-workflow token total is charged after every successful call and
+    ``BudgetExceededError`` aborts the run at the gateway boundary.
     """
 
-    def __init__(self, gateway: LlmClientProtocol, sink: LlmCallSink) -> None:
+    def __init__(
+        self,
+        gateway: LlmClientProtocol,
+        sink: LlmCallSink,
+        budget: BudgetTracker | None = None,
+    ) -> None:
         self._gateway = gateway
         self._sink = sink
+        self._budget = budget
         self.calls: list[LlmCallRecord] = []
         self.provider = gateway.provider
         self.default_model = gateway.default_model
@@ -95,6 +130,8 @@ class TrackingGateway:
             status="success",
             error=None,
         )
+        if self._budget is not None:
+            self._budget.charge(response.prompt_tokens + response.completion_tokens)
         return response
 
     @staticmethod

@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 
 # agent name -> Settings field holding its optional model override.
 AGENT_MODEL_FIELDS: dict[str, str] = {
+    "project_manager": "project_manager_model",
     "research_analyst": "research_analyst_model",
 }
 
@@ -56,9 +57,13 @@ def build_registry(
     """Build agents against the shared gateway with per-agent model overrides."""
     if builders is None:
         # Imported here to avoid a module-level agents->shared import cycle.
+        from app.agents.project_manager.agent import build_project_manager
         from app.agents.research_analyst.agent import build_research_analyst
 
-        builders = {"research_analyst": build_research_analyst}
+        builders = {
+            "project_manager": build_project_manager,
+            "research_analyst": build_research_analyst,
+        }
     agents: dict[str, BaseAgent] = {}
     for name, builder in builders.items():
         agent = builder(_agent_model(settings, name, gateway.default_model), gateway)

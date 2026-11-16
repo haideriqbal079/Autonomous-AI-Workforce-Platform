@@ -1,54 +1,54 @@
-"""Workflow execution in the worker: lock → checkpointed graph → events.
+"""Workflow execution in the worker: lock → supervisor graph → events.
 
-This is the async counterpart of ``ResearchService.run_research`` (the
-synchronous Phase 1 slice). Responsibilities:
+Responsibilities (docs/ARCHITECTURE.md §5):
 
 1. Acquire the distributed lock ``lock:wf:{id}`` so exactly one worker
    executes a workflow at a time (checkpoint consistency), renewing it while
-   the run lasts.
-2. Claim a ``planning`` workflow (create the agent_run row, set statuses) or
-   resume a ``running`` one after a worker restart.
-3. Execute the LangGraph research graph with the Postgres checkpointer and a
-   TrackingGateway, streaming per-node start/complete events to the audit log
-   + Redis channel.
-4. Persist the report artifact, finish the chain, publish the terminal event.
+   the run lasts; reset tasks left ``running`` by a crashed attempt.
+2. Claim a ``planning`` workflow or resume a ``running``/``waiting_approval``
+   one after a worker restart.
+3. Execute the LangGraph supervisor graph (plan → plan_gate → execute_ready
+   → evaluate → replan/escalate → finish) with the Postgres checkpointer,
+   streaming per-node events to the audit log + Redis channel. The Project
+   Manager and every task agent run through TrackingGateways that share one
+   per-workflow ``BudgetTracker`` (gateway-enforced token cap).
+4. Map the terminal state to workflow outcomes: completed (finish node),
+   cancelled (plan rejected), failed (escalation rejected, budget exceeded,
+   or agent/infrastructure error — always with a report artifact).
 
 On a killed worker the job is re-delivered (arq) or re-enqueued (resume API);
-the graph then continues from its last checkpoint with a ``None`` input.
+the graph then continues from its last checkpoint. A workflow parked on a
+human approval (``waiting_approval`` with a pending approval row) is left
+waiting by redeliveries — only a decided approval produces
+``Command(resume=...)``.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from typing import Any
 from uuid import UUID, uuid4
 
 from langchain_core.runnables import RunnableConfig
-from sqlalchemy.ext.asyncio import AsyncSession
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.types import Command
 
-from app.agents.research_analyst.agent import ResearchAnalystAgent
-from app.agents.research_analyst.graph import ResearchState, build_research_graph
-from app.agents.research_analyst.schemas import ResearchReport
+from app.agents.orchestrator.graph import build_supervisor_graph, resume_command
+from app.agents.orchestrator.state import OrchestratorState
+from app.agents.orchestrator.store import OrchestrationStore
+from app.agents.project_manager.agent import ProjectManagerAgent
 from app.agents.shared.errors import AgentError
-from app.agents.shared.tracking import TrackingGateway
+from app.agents.shared.tracking import BudgetTracker, TrackingGateway
+from app.core.config import get_settings
 from app.core.logging import log_extra
-from app.db.models import AgentRun, Task, Workflow
-from app.db.repositories.research import ResearchRunRepository
+from app.db.repositories.orchestration import OrchestrationRepository
 from app.db.session import get_session_factory
 from app.integrations import locks
 from app.integrations.checkpoint import get_checkpointer
-from app.integrations.events import (
-    EVENT_NODE_COMPLETED,
-    EVENT_NODE_STARTED,
-    EVENT_WORKFLOW_COMPLETED,
-    EVENT_WORKFLOW_FAILED,
-    publish_event,
-)
+from app.integrations.events import EVENT_NODE_COMPLETED, EVENT_NODE_STARTED
 from app.integrations.redis import get_redis
-from app.schemas.research import usage_from_records
-from app.services.artifacts import write_report_file
+from app.services.emitter import WorkflowEventEmitter
 from app.services.research import DbLlmCallSink
 
 logger = logging.getLogger(__name__)
@@ -64,50 +64,12 @@ class StaleWorkflow(Exception):
     """Internal: a redelivered job hit an already-finished workflow."""
 
 
-class WorkflowEventEmitter:
-    """Writes each event to audit_log (one short tx) and publishes to Redis.
-
-    ``emit`` persists first; ``publish_audit`` forwards an audit row that was
-    already persisted as part of a larger transaction (e.g. finish_run), so
-    replay and live messages always carry the same id.
-    """
-
-    def __init__(self, workflow_id: UUID, actor: str = "orchestrator") -> None:
-        self._workflow_id = workflow_id
-        self._actor = actor
-
-    async def emit(self, event_type: str, payload: dict[str, Any]) -> None:
-        factory = get_session_factory()
-        async with factory() as session:
-            audit = await ResearchRunRepository(session).append_audit(
-                self._workflow_id, self._actor, event_type, payload
-            )
-            await session.commit()
-        await publish_event(
-            get_redis(),
-            self._workflow_id,
-            event_type,
-            payload,
-            audit_id=audit.id,
-            created_at=audit.created_at.isoformat(),
-        )
-
-    async def publish_audit(self, event_type: str, payload: dict[str, Any], audit: Any) -> None:
-        await publish_event(
-            get_redis(),
-            self._workflow_id,
-            event_type,
-            payload,
-            audit_id=audit.id,
-            created_at=audit.created_at.isoformat(),
-        )
-
-
 class WorkflowRunner:
-    """One execution attempt of one research workflow (runs in the worker)."""
+    """One execution attempt of one workflow (runs in the worker)."""
 
     def __init__(self, workflow_id: UUID) -> None:
         self._workflow_id = workflow_id
+        self._budget: BudgetTracker | None = None
 
     async def run(self, *, final_attempt: bool = True) -> None:
         """Execute under the workflow lock. ``final_attempt`` marks the last
@@ -150,14 +112,14 @@ class WorkflowRunner:
                     extra=log_extra(workflow_id=str(self._workflow_id)),
                 )
 
-    # -- phases ------------------------------------------------------------
+    # -- phases -----------------------------------------------------------------
 
     async def _claim_or_resume(self) -> None:
-        """Claim a planning workflow (creating its agent_run) or confirm a
-        running one resumes; writes the workflow_started/resumed audit row."""
+        """Claim a planning workflow or note a resume; resets stale in-flight
+        rows from a crashed attempt (safe under the workflow lock)."""
         factory = get_session_factory()
         async with factory() as session:
-            repo = ResearchRunRepository(session)
+            repo = OrchestrationRepository(session)
             workflow = await repo.get_workflow(self._workflow_id)
             if workflow is None:
                 raise WorkflowNotFoundError(f"workflow {self._workflow_id} does not exist")
@@ -167,56 +129,56 @@ class WorkflowRunner:
                     extra=log_extra(workflow_id=str(self._workflow_id), status=workflow.status),
                 )
                 raise StaleWorkflow()
-            task = await repo.get_first_task(self._workflow_id)
-            if task is None:
-                raise AgentError(f"workflow {self._workflow_id} has no task")
-            agent_run = await repo.get_running_agent_run(self._workflow_id)
-            resumed = agent_run is not None
-            if agent_run is None:
-                await repo.create_agent_run(task.id)
-                await repo.set_workflow_status(self._workflow_id, "running")
-                await repo.set_task_status(task.id, "running")
+            await repo.reset_stale_running(self._workflow_id)
+            from_status = workflow.status
             await repo.append_audit(
                 self._workflow_id,
                 "orchestrator",
-                "workflow_resumed" if resumed else "workflow_started",
-                {"task_id": str(task.id)},
+                "workflow_resumed" if from_status != "planning" else "workflow_started",
+                {"from_status": from_status},
             )
+            if from_status in ("planning", "waiting_approval"):
+                # Claimed: execution is in progress (the store sets
+                # waiting_approval again if we park on a gate).
+                await repo.set_workflow_status(self._workflow_id, "running")
             await session.commit()
 
     async def _execute(self, *, final_attempt: bool) -> None:
-        factory = get_session_factory()
-        started = time.perf_counter()
-
-        async with factory() as session:
-            repo = ResearchRunRepository(session)
-            workflow = await repo.get_workflow(self._workflow_id)
-            task = await repo.get_first_task(self._workflow_id)
-            agent_run = await repo.get_running_agent_run(self._workflow_id)
-            if workflow is None or task is None or agent_run is None:
-                raise AgentError("workflow chain rows disappeared before execution")
-            agent_run_id = agent_run.id
-
-        base_agent = self._resolve_agent()
-        tracking = TrackingGateway(base_agent.gateway, DbLlmCallSink(agent_run_id, factory))
-        run_agent = ResearchAnalystAgent(
-            tracking, model=base_agent.model, temperature=base_agent.temperature
-        )
-
-        checkpointer = get_checkpointer()
-        config: RunnableConfig = {"configurable": {"thread_id": str(self._workflow_id)}}
-        has_checkpoint = await checkpointer.aget_tuple(config) is not None
-        graph_input: ResearchState | None = (
-            None
-            if has_checkpoint
-            else {
-                "question": workflow.inputs.get("question") or workflow.goal,
-                "supplied_context": workflow.inputs.get("context", ""),
-            }
-        )
-
-        graph = build_research_graph(run_agent, checkpointer=checkpointer)
         emitter = WorkflowEventEmitter(self._workflow_id)
+        store = OrchestrationStore(self._workflow_id, emitter)
+        settings = get_settings()
+        agents = self._resolve_registry()
+        self._budget = BudgetTracker(cap=await self._budget_cap())
+        pm_agent = self._build_pm(agents["project_manager"])
+
+        checkpointer: BaseCheckpointSaver[Any] = get_checkpointer()
+        config: RunnableConfig = {"configurable": {"thread_id": str(self._workflow_id)}}
+
+        graph = build_supervisor_graph(
+            pm=pm_agent,
+            specialists=self._resolve_specialist,
+            store=store,
+            budget=self._budget,
+            call_sink_factory=self._call_sink,
+            max_parallel_tasks=settings.max_parallel_tasks,
+            max_replans=settings.max_replans,
+            checkpointer=checkpointer,
+        )
+
+        snapshot = await graph.aget_state(config)
+        if not snapshot.values and not snapshot.next:
+            graph_input: OrchestratorState | Command[Any] | None = await self._initial_input()
+        elif snapshot.next:  # parked on an approval interrupt
+            decision = await store.get_resume_decision()
+            if decision is None:
+                logger.info(
+                    "workflow waits for a human decision; nothing to execute",
+                    extra=log_extra(workflow_id=str(self._workflow_id)),
+                )
+                return
+            graph_input = resume_command(decision)
+        else:
+            graph_input = None  # continue from the last checkpoint
 
         try:
             async for event in graph.astream_events(graph_input, config, version="v2"):
@@ -228,108 +190,109 @@ class WorkflowRunner:
                     await emitter.emit(EVENT_NODE_STARTED, {"node": node})
                 elif event["event"] == "on_chain_end":
                     await emitter.emit(EVENT_NODE_COMPLETED, {"node": node})
-            state = await graph.aget_state(config)
-            report = state.values.get("report")
-            if report is None:
-                raise AgentError("research graph finished without a report")
         except Exception as exc:
-            # asyncio.CancelledError (job timeout / kill) also lands here in
-            # modern Python only via BaseException — it is NOT caught, so a
-            # killed run stays ``running`` and resumes from its checkpoint.
             if final_attempt and not _is_cancellation(exc):
-                await self._mark_failed(emitter, agent_run_id, str(exc), started)
+                await store.mark_failed(f"{type(exc).__name__}: {exc}")
             raise
-        await self._mark_completed(
-            emitter, agent_run_id, task, workflow, report, tracking.calls, started
-        )
+        await self._settle(store, graph, config)
 
-    # -- outcomes ----------------------------------------------------------
+    # -- outcomes -----------------------------------------------------------------
 
-    async def _mark_completed(
+    async def _settle(
         self,
-        emitter: WorkflowEventEmitter,
-        agent_run_id: UUID,
-        task: Task,
-        workflow: Workflow,
-        report: ResearchReport,
-        call_records: list[Any],
-        started: float,
+        store: OrchestrationStore,
+        graph: Any,
+        config: RunnableConfig,
     ) -> None:
-        duration_ms = int((time.perf_counter() - started) * 1000)
-        artifact_path = write_report_file(agent_run_id, report)
-        usage = usage_from_records(call_records)
-
-        factory = get_session_factory()
-        async with factory() as session:
-            repo = ResearchRunRepository(session)
-            agent_run = await session.get(AgentRun, agent_run_id)
-            if agent_run is None:
-                raise AgentError(f"agent run {agent_run_id} disappeared mid-flight")
-            audit = await repo.finish_run(
-                agent_run=agent_run,
-                task=task,
-                workflow=workflow,
-                success=True,
-                token_usage={
-                    "llm_calls": usage.calls,
-                    "prompt_tokens": usage.prompt_tokens,
-                    "completion_tokens": usage.completion_tokens,
-                    "total_tokens": usage.total_tokens,
-                },
-                audit_payload={"duration_ms": duration_ms},
-            )
-            await session.commit()
-        await emitter.publish_audit(
-            EVENT_WORKFLOW_COMPLETED,
-            {"duration_ms": duration_ms, "artifact_path": artifact_path},
-            audit,
-        )
-        logger.info(
-            "research workflow completed",
-            extra=log_extra(
-                workflow_id=str(self._workflow_id),
-                agent_run_id=str(agent_run_id),
-                duration_ms=duration_ms,
-                total_tokens=usage.total_tokens,
-            ),
-        )
-
-    async def _mark_failed(
-        self, emitter: WorkflowEventEmitter, agent_run_id: UUID, error: str, started: float
-    ) -> None:
-        factory = get_session_factory()
-        duration_ms = int((time.perf_counter() - started) * 1000)
-        try:
-            async with factory() as session:
-                repo = ResearchRunRepository(session)
-                agent_run, task, workflow = await _load_chain(session, agent_run_id)
-                await repo.finish_run(
-                    agent_run=agent_run,
-                    task=task,
-                    workflow=workflow,
-                    success=False,
-                    error=error,
-                    audit_payload={"duration_ms": duration_ms},
-                )
-                await session.commit()
-        except Exception:
-            logger.exception(
-                "could not mark workflow failed",
+        """Map the graph's terminal state to the workflow outcome."""
+        snapshot = await graph.aget_state(config)
+        if snapshot.next:
+            # Parked on an approval interrupt; ensure_plan_approval already
+            # moved the workflow to waiting_approval.
+            logger.info(
+                "workflow waiting for approval",
                 extra=log_extra(workflow_id=str(self._workflow_id)),
             )
             return
-        await emitter.emit(
-            EVENT_WORKFLOW_FAILED,
-            {"error": error[:2000], "duration_ms": duration_ms},
+        values: dict[str, Any] = dict(snapshot.values or {})
+        if values.get("plan_rejected"):
+            await store.mark_cancelled(
+                values.get("failure_note") or "plan rejected by reviewer"
+            )
+            return
+        if values.get("escalation_rejected"):
+            await store.mark_failed(
+                values.get("failure_note") or "failure escalation rejected by reviewer"
+            )
+            return
+        # finish_node already marked the workflow completed; defensive no-op
+        # when the mark was lost to a crash between commit and checkpoint.
+        if await self._workflow_status() != "completed":
+            await store.mark_completed()
+
+    async def _workflow_status(self) -> str:
+        async with get_session_factory()() as session:
+            workflow = await OrchestrationRepository(session).get_workflow(self._workflow_id)
+        return workflow.status if workflow else "unknown"
+
+    async def _budget_cap(self) -> int:
+        async with get_session_factory()() as session:
+            workflow = await OrchestrationRepository(session).get_workflow(self._workflow_id)
+        budget = (workflow.budget if workflow else {}) or {}
+        return int(budget.get("max_tokens") or get_settings().workflow_max_total_tokens)
+
+    async def _initial_input(self) -> OrchestratorState:
+        async with get_session_factory()() as session:
+            workflow = await OrchestrationRepository(session).get_workflow(self._workflow_id)
+        if workflow is None:
+            raise WorkflowNotFoundError(f"workflow {self._workflow_id} does not exist")
+        return OrchestratorState(
+            goal=workflow.inputs.get("question") or workflow.goal,
+            context=workflow.inputs.get("context", ""),
         )
 
-    def _resolve_agent(self) -> ResearchAnalystAgent:
+    # -- wiring ----------------------------------------------------------------------
+
+    def _resolve_registry(self) -> dict[str, Any]:
         from app.agents.shared.registry import get_agent_registry
 
-        agent = get_agent_registry().get("research_analyst")
-        if not isinstance(agent, ResearchAnalystAgent):
-            raise AgentError("registered 'research_analyst' is not a ResearchAnalystAgent")
-        return agent
+        registry = get_agent_registry()
+        missing = [
+            name
+            for name in ("project_manager", "research_analyst")
+            if name not in registry.names()
+        ]
+        if missing:
+            raise AgentError(f"agents not registered (LLM gateway configured?): {missing}")
+        return {
+            "project_manager": registry.get("project_manager"),
+            "research_analyst": registry.get("research_analyst"),
+        }
+
+    def _build_pm(self, base: Any) -> ProjectManagerAgent:
+        """PM calls flow through a tracking gateway attributed to the workflow
+        (no agent run exists during planning) and charge the shared budget."""
+        tracking = TrackingGateway(
+            base.gateway,
+            self._call_sink(None),
+            budget=self._budget,
+        )
+        return ProjectManagerAgent(tracking, model=base.model, temperature=base.temperature)
+
+    def _call_sink(self, agent_run_id: UUID | None) -> DbLlmCallSink:
+        return DbLlmCallSink(
+            agent_run_id, get_session_factory(), workflow_id=self._workflow_id
+        )
+
+    def _resolve_specialist(self, assigned_agent: str) -> Any:
+        from app.agents.shared.registry import UnknownAgentError, get_agent_registry
+
+        try:
+            return get_agent_registry().get(assigned_agent)
+        except UnknownAgentError as exc:
+            raise AgentError(
+                f"plan assigns agent {assigned_agent!r} which is not registered"
+            ) from exc
 
 
 def _is_cancellation(exc: Exception) -> bool:
@@ -343,16 +306,3 @@ def _is_cancellation(exc: Exception) -> bool:
             return True
         current = current.__cause__ or current.__context__
     return False
-
-
-async def _load_chain(session: AsyncSession, agent_run_id: UUID) -> tuple[AgentRun, Task, Workflow]:
-    agent_run = await session.get(AgentRun, agent_run_id)
-    if agent_run is None:
-        raise AgentError(f"agent run {agent_run_id} disappeared mid-flight")
-    task = await session.get(Task, agent_run.task_id)
-    if task is None:
-        raise AgentError(f"task {agent_run.task_id} disappeared mid-flight")
-    workflow = await session.get(Workflow, task.workflow_id)
-    if workflow is None:
-        raise AgentError("run chain rows disappeared mid-flight")
-    return agent_run, task, workflow

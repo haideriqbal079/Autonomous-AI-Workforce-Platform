@@ -84,14 +84,14 @@ User goal (frontend)
   → Orchestrator: aggregate artifacts → final report → workflow done
 ```
 
-LangGraph topology:
+LangGraph topology (as implemented, Phase 2):
 
-- One **supervisor graph**: `plan → execute_next_ready_tasks → evaluate_results → (replan | approve | finish)` loop.
+- One **supervisor graph**: `plan → plan_gate → execute_ready → evaluate → (execute_ready | replan | escalate_gate | finish)`. The plan is persisted (plan artifact + task rows) in `plan`, *before* `plan_gate` calls `interrupt()` for the human approval — gate nodes re-execute on resume, so everything before the interrupt must be idempotent (plan revision / pending-approval lookups). A user-edited plan approved via the approvals API lands as a new plan revision.
 - One **subgraph per specialist agent** (own internal loop: act → tool call → observe → conclude).
-- Human approval implemented with LangGraph `interrupt()`; resumption API in FastAPI calls `Command(resume=...)`.
+- Human approval implemented with LangGraph `interrupt()`; the approvals API decides and re-enqueues the worker, which resumes with `Command(resume=decision)`. A redelivered job without a decision leaves the workflow parked (`waiting_approval`).
 - Every node transition is checkpointed → any crash resumes from last good state.
 
-Failure and budget policy (defaults, config-driven): 3 task retries, 2 replans, per-workflow token/cost cap enforced by the gateway — exceeding a cap fails the workflow *with a report*, not silently.
+Failure and budget policy (defaults, config-driven): 3 task retries, 2 replans, per-workflow token cap enforced at the gateway boundary via one shared per-workflow counter (PM planning calls and task calls charge the same cap) — exhaustion surfaces as a task failure that flows through the same retry → replan → escalation policy, and a workflow-level failure always writes a final report artifact, never silently.
 
 ## 6. Security and human approval mechanisms
 

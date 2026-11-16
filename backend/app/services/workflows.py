@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 from uuid import UUID
 
+from app.core.config import get_settings
 from app.core.logging import log_extra
 from app.db.models import Workflow
 from app.db.repositories.projects import ProjectRepository
@@ -23,6 +24,7 @@ from app.schemas.research import LlmUsage
 from app.schemas.workflow import (
     AgentRunRead,
     ArtifactRead,
+    PlanRead,
     TaskRead,
     WorkflowCreatedResponse,
     WorkflowCreateRequest,
@@ -46,37 +48,38 @@ class WorkflowNotResumableError(Exception):
 
 class WorkflowService:
     async def create_workflow(self, data: WorkflowCreateRequest) -> WorkflowCreatedResponse:
-        """Create the chain (workflow `planning` + task `ready`) and enqueue
-        the worker job. Returns before any agent work has happened."""
+        """Create the workflow row (``planning``: the Project Manager owns the
+        first step — tasks come from its validated plan) and enqueue the
+        worker job. Returns before any agent work has happened."""
         factory = get_session_factory()
         async with factory() as session:
             project = await ProjectRepository(session).get(data.project_id)
             if project is None:
                 raise ProjectNotFoundError(f"project {data.project_id} not found")
             repo = ResearchRunRepository(session)
+            budget = {"max_tokens": get_settings().workflow_max_total_tokens}
             workflow = await repo.create_workflow(
                 project.id,
                 data.goal,
                 status="planning",
                 inputs={"question": data.goal, "context": data.context},
+                budget=budget,
             )
-            task = await repo.create_ready_task(workflow.id, data.goal)
             await repo.append_audit(
                 workflow.id,
                 "user",
                 "workflow_created",
-                {"task_id": str(task.id)},
+                {"budget": budget},
             )
             await session.commit()
             workflow_id = workflow.id
-            task_id = task.id
 
         await get_queue().enqueue_job("run_workflow", str(workflow_id))
         logger.info(
             "workflow created and queued",
             extra=log_extra(workflow_id=str(workflow_id), project_id=str(data.project_id)),
         )
-        return WorkflowCreatedResponse(workflow_id=workflow_id, task_id=task_id, status="planning")
+        return WorkflowCreatedResponse(workflow_id=workflow_id, status="planning")
 
     async def get_workflow(self, workflow_id: UUID) -> WorkflowDetailResponse:
         detail = await ResearchRunRepository(get_session_factory()()).get_workflow_detail(
@@ -86,12 +89,22 @@ class WorkflowService:
             raise WorkflowNotFoundError(f"workflow {workflow_id} not found")
         workflow: Workflow = detail["workflow"]
         usage = detail["usage"]
+        plan_artifact = detail["plan_artifact"]
         return WorkflowDetailResponse(
             id=workflow.id,
             project_id=workflow.project_id,
             goal=workflow.goal,
             status=workflow.status,
             tasks=[TaskRead.model_validate(t, from_attributes=True) for t in detail["tasks"]],
+            plan=(
+                PlanRead(
+                    revision=plan_artifact.version,
+                    path=plan_artifact.path,
+                    summary=plan_artifact.summary,
+                )
+                if plan_artifact
+                else None
+            ),
             agent_runs=[
                 AgentRunRead.model_validate(r, from_attributes=True) for r in detail["agent_runs"]
             ],

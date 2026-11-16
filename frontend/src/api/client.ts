@@ -56,7 +56,8 @@ export interface WorkflowCreateRequest {
 
 export interface WorkflowCreatedResponse {
   workflow_id: string;
-  task_id: string;
+  /** Present only after the Project Manager's plan creates tasks. */
+  task_id: string | null;
   status: string;
 }
 
@@ -66,6 +67,16 @@ export interface TaskRead {
   status: string;
   assigned_agent: string;
   attempt: number;
+  description: string | null;
+  acceptance_criteria: string[];
+  depends_on: string[];
+}
+
+export interface PlanRead {
+  /** Plan artifact version (= revision counter). */
+  revision: number;
+  path: string;
+  summary: string | null;
 }
 
 export interface AgentRunRead {
@@ -92,10 +103,43 @@ export interface WorkflowDetailResponse {
   goal: string;
   status: string;
   tasks: TaskRead[];
+  plan: PlanRead | null;
   agent_runs: AgentRunRead[];
   artifacts: ArtifactRead[];
   usage: LlmUsage;
   lock_held: boolean;
+}
+
+// --- Approvals (mirrors app/schemas/approval.py) ---
+
+export interface ApprovalRead {
+  id: string;
+  workflow_id: string;
+  task_id: string | null;
+  action: string;
+  payload_ref: string | null;
+  status: string;
+  requested_at: string;
+  decided_at: string | null;
+  reason: string | null;
+}
+
+export interface ApprovalListResponse {
+  items: ApprovalRead[];
+  total: number;
+}
+
+export interface ApprovalDecisionRequest {
+  decision: "approved" | "rejected";
+  reason?: string;
+}
+
+export interface ApprovalDecisionResponse {
+  approval_id: string;
+  status: string;
+  workflow_id: string;
+  workflow_status: string;
+  plan_revision: number | null;
 }
 
 export interface WorkflowEventMessage {
@@ -150,6 +194,15 @@ export const api = {
   getWorkflow: (id: string) => request<WorkflowDetailResponse>(`/api/workflows/${id}`),
   resumeWorkflow: (id: string) =>
     request<WorkflowDetailResponse>(`/api/workflows/${id}/resume`, { method: "POST" }),
+  listApprovals: (status?: string) =>
+    request<ApprovalListResponse>(
+      `/api/approvals${status ? `?status=${encodeURIComponent(status)}` : ""}`,
+    ),
+  decideApproval: (approvalId: string, data: ApprovalDecisionRequest) =>
+    request<ApprovalDecisionResponse>(`/api/approvals/${approvalId}/decision`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
 };
 
 /** WebSocket URL for the workflow event stream (audit replay + live pub/sub). */

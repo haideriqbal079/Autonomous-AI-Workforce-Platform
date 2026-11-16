@@ -5,10 +5,18 @@ import { useWorkflowEvents } from "./useWorkflowEvents";
 const EVENT_LABELS: Record<string, string> = {
   workflow_created: "Workflow created",
   workflow_started: "Workflow started",
+  workflow_resumed: "Workflow resumed",
   node_started: "Node started",
   node_completed: "Node completed",
-  research_completed: "Research completed",
-  research_failed: "Research failed",
+  plan_created: "Plan created",
+  task_started: "Task started",
+  task_completed: "Task completed",
+  task_failed: "Task failed",
+  approval_requested: "Approval requested",
+  approval_decided: "Approval decided",
+  research_completed: "Workflow completed",
+  research_failed: "Workflow failed",
+  workflow_cancelled: "Workflow cancelled",
 };
 
 function describeEvent(event: WorkflowEventMessage): string {
@@ -17,14 +25,47 @@ function describeEvent(event: WorkflowEventMessage): string {
     case "node_started":
     case "node_completed":
       return typeof payload.node === "string" ? payload.node : "";
+    case "plan_created": {
+      const tasks = Array.isArray(payload.tasks) ? payload.tasks.length : null;
+      return typeof payload.revision === "number"
+        ? `revision ${payload.revision}${tasks !== null ? `, ${tasks} task(s)` : ""}`
+        : "";
+    }
+    case "task_started":
+    case "task_completed":
+    case "task_failed":
+      return typeof payload.task === "string"
+        ? payload.task
+        : typeof payload.task_id === "string"
+          ? payload.task_id
+          : "";
+    case "approval_requested":
+    case "approval_decided":
+      return [
+        typeof payload.action === "string" ? payload.action : "",
+        typeof payload.decision === "string" ? payload.decision : "",
+        typeof payload.reason === "string" && payload.reason ? `("${payload.reason}")` : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
     case "research_completed":
-      return typeof payload.artifact_path === "string" ? `report: ${payload.artifact_path}` : "";
+      return "";
     case "research_failed":
       return typeof payload.error === "string" ? payload.error : "";
+    case "workflow_cancelled":
+      return typeof payload.reason === "string" ? payload.reason : "";
     default:
       return "";
   }
 }
+
+const TASK_STATUS_COLORS: Record<string, string> = {
+  pending: "#888",
+  ready: "#888",
+  running: "#0a58ca",
+  done: "green",
+  failed: "crimson",
+};
 
 export default function WorkflowDetailView({
   workflowId,
@@ -91,6 +132,34 @@ export default function WorkflowDetailView({
             {" · stream "}
             <span style={{ color: status === "open" ? "green" : "gray" }}>{status}</span>
           </p>
+
+          {detail.plan && (
+            <section>
+              <h2>Plan (revision {detail.plan.revision})</h2>
+              {detail.plan.summary && <p style={{ color: "#555" }}>{detail.plan.summary}</p>}
+            </section>
+          )}
+
+          {detail.tasks.length > 0 && (
+            <section>
+              <h2>Task DAG</h2>
+              <ul>
+                {detail.tasks.map((task) => (
+                  <li key={task.id}>
+                    <strong>{task.title}</strong>{" "}
+                    <span style={{ color: TASK_STATUS_COLORS[task.status] ?? "inherit" }}>
+                      {task.status}
+                    </span>{" "}
+                    <span style={{ color: "#555" }}>
+                      {task.assigned_agent} · attempt {task.attempt}
+                      {task.depends_on.length > 0 &&
+                        ` · after ${task.depends_on.length} dependent task(s)`}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
 
           {resumable && (
             <p>

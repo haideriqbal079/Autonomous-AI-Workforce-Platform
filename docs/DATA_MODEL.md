@@ -28,7 +28,7 @@ projects 1──n artifacts (task_artifacts references artifacts)
 | `artifacts` | Versioned outputs passed between agents by reference | `workflow_id`, `kind` (`code_file/report/qa_report/review/data/other`), `path` (object-storage or workspace path), `summary` (short, prompt-safe), `version`, `created_by_agent` |
 | `task_artifacts` | Join: which artifacts a task consumed/produced | `task_id`, `artifact_id`, `role` (`input/output`) |
 | `agent_runs` | One execution of an agent on one task attempt | `task_id`, `agent`, `status`, `started_at`, `finished_at`, `error`, `token_usage`, `cost_usd` |
-| `llm_calls` | Per-call accounting (cost + audit) | `agent_run_id → agent_runs`, `model`, `prompt_tokens`, `completion_tokens`, `cost_usd`, `latency_ms` |
+| `llm_calls` | Per-call accounting (cost + audit) | `agent_run_id → agent_runs` (nullable: planning-time PM calls have no agent run), `workflow_id → workflows` (set on every call for complete attribution), `model`, `prompt_tokens`, `completion_tokens`, `cost_usd`, `latency_ms` |
 | `tool_calls` | Every MCP/sandbox invocation | `agent_run_id`, `tool_name`, `args_digest` (redacted), `result_status`, `duration_ms` |
 | `approvals` | Human gate decisions | `workflow_id`, `task_id?`, `action` (what is approved), `payload_ref`, `status` (`pending/approved/rejected`), `requested_at`, `decided_by → users`, `decided_at`, `reason` |
 | `audit_log` | Append-only event stream | `workflow_id?`, `actor` (agent or user id), `event_type`, `payload jsonb`, `created_at` — no updates ever |

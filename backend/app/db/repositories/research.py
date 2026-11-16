@@ -30,12 +30,14 @@ class ResearchRunRepository:
         *,
         status: str = "running",
         inputs: dict[str, Any] | None = None,
+        budget: dict[str, Any] | None = None,
     ) -> Workflow:
         workflow = Workflow(
             project_id=project_id,
             goal=goal,
             status=status,
             inputs=inputs or {},
+            budget=budget or {},
         )
         self._session.add(workflow)
         await self._session.flush()
@@ -49,20 +51,6 @@ class ResearchRunRepository:
             acceptance_criteria=["Report is structured and validated", "No fabricated sources"],
             assigned_agent="research_analyst",
             status="running",
-        )
-        self._session.add(task)
-        await self._session.flush()
-        return task
-
-    async def create_ready_task(self, workflow_id: UUID, question: str) -> Task:
-        """Async-lifecycle variant: the task waits for the worker to claim it."""
-        task = Task(
-            workflow_id=workflow_id,
-            title=f"Research: {question[:80]}",
-            description=question,
-            acceptance_criteria=["Report is structured and validated", "No fabricated sources"],
-            assigned_agent="research_analyst",
-            status="ready",
         )
         self._session.add(task)
         await self._session.flush()
@@ -149,6 +137,9 @@ class ResearchRunRepository:
                 )
             ).scalars()
         )
+        plan_artifact = next(
+            (artifact for artifact in reversed(artifacts) if artifact.kind == "plan"), None
+        )
         calls, prompt_tokens, completion_tokens = (
             await self._session.execute(
                 select(
@@ -156,7 +147,9 @@ class ResearchRunRepository:
                     func.coalesce(func.sum(LlmCall.prompt_tokens), 0),
                     func.coalesce(func.sum(LlmCall.completion_tokens), 0),
                 ).where(
-                    LlmCall.agent_run_id.in_([r.id for r in agent_runs]),
+                    # Workflow-level attribution covers task calls AND
+                    # planning-time calls (no agent run) alike.
+                    LlmCall.workflow_id == workflow_id,
                     LlmCall.status == "success",
                 )
             )
@@ -166,6 +159,7 @@ class ResearchRunRepository:
             "tasks": tasks,
             "agent_runs": agent_runs,
             "artifacts": artifacts,
+            "plan_artifact": plan_artifact,
             "usage": {
                 "calls": int(calls),
                 "prompt_tokens": int(prompt_tokens),
@@ -185,10 +179,17 @@ class ResearchRunRepository:
         await self._session.flush()
         return agent_run
 
-    async def record_llm_call(self, agent_run_id: UUID, record: LlmCallRecord) -> None:
+    async def record_llm_call(
+        self,
+        agent_run_id: UUID | None,
+        record: LlmCallRecord,
+        *,
+        workflow_id: UUID | None = None,
+    ) -> None:
         self._session.add(
             LlmCall(
                 agent_run_id=agent_run_id,
+                workflow_id=workflow_id,
                 provider=record.provider,
                 model=record.model,
                 prompt_tokens=record.prompt_tokens,
