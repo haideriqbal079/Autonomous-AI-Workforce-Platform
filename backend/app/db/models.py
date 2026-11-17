@@ -74,7 +74,10 @@ class Workflow(Base, TimestampMixin):
     goal: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(String(30), default="planning", index=True, nullable=False)
     plan_artifact_id: Mapped[UUID | None] = mapped_column(
-        ForeignKey("artifacts.id", ondelete="SET NULL")
+        # use_alter: circular FK with artifacts.workflow_id — emitted as a
+        # post-create ALTER (see migration 0001) so CREATE TABLE order stays
+        # acyclic.
+        ForeignKey("artifacts.id", ondelete="SET NULL", use_alter=True)
     )
     budget: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
     spend: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)

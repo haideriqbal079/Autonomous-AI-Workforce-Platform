@@ -137,12 +137,13 @@ class WorkflowRunner:
                 "workflow_resumed" if from_status != "planning" else "workflow_started",
                 {"from_status": from_status},
             )
-            if from_status in ("planning", "waiting_approval"):
-                # Claimed: execution is in progress (the store sets
-                # waiting_approval again if we park on a gate).
+            # Claim planning workflows: execution is in progress. A workflow
+            # parked on a human approval must STAY waiting_approval — decide()
+            # refuses decisions against a non-waiting workflow, and a
+            # redelivered job without a decision returns without resuming.
+            if from_status == "planning":
                 await repo.set_workflow_status(self._workflow_id, "running")
             await session.commit()
-
     async def _execute(self, *, final_attempt: bool) -> None:
         emitter = WorkflowEventEmitter(self._workflow_id)
         store = OrchestrationStore(self._workflow_id, emitter)
@@ -177,6 +178,8 @@ class WorkflowRunner:
                 )
                 return
             graph_input = resume_command(decision)
+            # Resuming for real: execution is in progress again.
+            await store.mark_running()
         else:
             graph_input = None  # continue from the last checkpoint
 

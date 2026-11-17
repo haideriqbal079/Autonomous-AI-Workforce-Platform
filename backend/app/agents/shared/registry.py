@@ -82,13 +82,20 @@ _override: AgentRegistry | None = None
 
 def set_override(registry: AgentRegistry) -> None:
     """Test seam: force the next ``init_agents`` to adopt this registry."""
-    global _override
+    global _override, _registry
     _override = registry
+    # Drop the current registry so the next get_agent_registry() re-inits and
+    # actually adopts the override (a previous phase's registry must never
+    # leak into a later test).
+    _registry = None
 
 
 def clear_override() -> None:
-    global _override
+    global _override, _registry
     _override = None
+    # Symmetric cleanup: the registry adopted from an override (typically a
+    # test's fake-agent registry) must not leak into whatever runs next either.
+    _registry = None
 
 
 def init_agents() -> AgentRegistry:

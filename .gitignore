@@ -29,3 +29,6 @@ Thumbs.db
 *.log
 
 mig.sql
+
+# --- runtime data (artifact files written by api/worker/tests) ---
+backend/data/

@@ -37,10 +37,26 @@ def upgrade() -> None:
         bind.execute(CreateTable(table))
         for index in table.indexes:
             bind.execute(CreateIndex(index))
+    # FKs marked use_alter (circular deps, e.g. workflows.plan_artifact_id) are
+    # excluded from CreateTable; add them once both ends exist.
+    for constraint in _use_alter_constraints(metadata):
+        bind.execute(sa.schema.AddConstraint(constraint))
+
+
+def _use_alter_constraints(metadata: sa.MetaData) -> list[sa.ForeignKeyConstraint]:
+    return [
+        constraint
+        for table in metadata.sorted_tables
+        for constraint in table.foreign_key_constraints
+        if constraint.use_alter
+    ]
 
 
 def downgrade() -> None:
     bind = op.get_bind()
     # Drop in reverse dependency order; indexes drop with their tables.
+    # use_alter constraints go first (they may reference either table).
+    for constraint in _use_alter_constraints(Base.metadata):
+        bind.execute(sa.schema.DropConstraint(constraint))
     for table in reversed(Base.metadata.sorted_tables):
         bind.execute(sa.schema.DropTable(table))

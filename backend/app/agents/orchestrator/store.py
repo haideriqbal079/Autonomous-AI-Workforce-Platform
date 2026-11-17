@@ -88,6 +88,10 @@ class OrchestrationStoreProtocol(Protocol):
 
     async def write_final_report(self, report: dict[str, Any], *, summary: str) -> str: ...
 
+    async def mark_running(self) -> None:
+        """Workflow is executing again (resume from a decided gate)."""
+        ...
+
     async def mark_completed(self) -> None: ...
 
     async def mark_cancelled(self, reason: str) -> None: ...
@@ -373,6 +377,12 @@ class OrchestrationStore:
             return await OrchestrationRepository(session).workflow_usage(self._workflow_id)
 
     # -- outcomes -------------------------------------------------------------------
+
+    async def mark_running(self) -> None:
+        async with get_session_factory()() as session:
+            repo = OrchestrationRepository(session)
+            await repo.set_workflow_status(self._workflow_id, "running")
+            await session.commit()
 
     async def write_final_report(self, report: dict[str, Any], *, summary: str) -> str:
         path = write_final_report_file(self._workflow_id, report)

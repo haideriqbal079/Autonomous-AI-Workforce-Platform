@@ -41,6 +41,7 @@ class ProjectService:
             project = await ProjectRepository(session).create(
                 name=data.name, description=data.description, owner_id=owner_id
             )
+            await session.commit()
             logger.info(
                 "project created",
                 extra=log_extra(project_id=str(project.id), name=data.name),

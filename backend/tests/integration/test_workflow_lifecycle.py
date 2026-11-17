@@ -20,12 +20,15 @@ from sqlalchemy import func, select
 
 from app.agents.project_manager.agent import ProjectManagerAgent
 from app.agents.research_analyst.agent import ResearchAnalystAgent
-from app.agents.shared.registry import AgentRegistry, set_override
+from app.agents.shared.registry import AgentRegistry, clear_override, set_override
 from app.db.models import Approval, AuditLog, LlmCall, Project, User
 from app.db.session import get_session_factory
 from app.integrations import checkpoint as checkpoint_mod
 from app.integrations.events import (
     EVENT_NODE_STARTED,
+    EVENT_TASK_FAILED,
+    EVENT_TASK_STARTED,
+    EVENT_WORKFLOW_COMPLETED,
     TERMINAL_EVENTS,
 )
 from app.integrations.queue import close_queue, init_queue
@@ -38,6 +41,7 @@ from app.workers.tasks import ORCHESTRATOR_STATE_TYPES
 from tests.fakes import (
     FakePlanningGateway,
     FakeResearchGateway,
+    dependent_plan_payload,
     research_responses,
     valid_plan_payload,
 )
@@ -52,7 +56,9 @@ def _registry(
     pm_gateway: FakePlanningGateway | None = None,
     research_gateway: FakeResearchGateway | None = None,
 ) -> AgentRegistry:
-    pm = ProjectManagerAgent(pm_gateway or FakePlanningGateway([valid_plan_payload()]))
+    # The default plan is DEPENDENT (scan-b → scan-a) so the tests prove
+    # dependency persistence and multi-wave execution, not just flat waves.
+    pm = ProjectManagerAgent(pm_gateway or FakePlanningGateway([dependent_plan_payload()]))
     research = ResearchAnalystAgent(research_gateway or FakeResearchGateway(research_responses()))
     return AgentRegistry({"project_manager": pm, "research_analyst": research})
 
@@ -66,8 +72,9 @@ async def runner_env(integration_services: None):  # type: ignore[no-untyped-def
     await init_queue()
     set_override(_registry())
     yield
-    # Swap back to a clean registry for other tests.
-    set_override(AgentRegistry({}))
+    # Drop the override AND any registry adopted from it so later test files
+    # rebuild agents from real settings (a fake registry must never leak).
+    clear_override()
     await close_queue()
     await checkpoint_mod.close_checkpointer()
 
@@ -177,7 +184,19 @@ async def test_plan_gate_parks_then_approval_completes(
     assert any(event == "approval_decided" for event, _ in events)
     started_nodes = [payload["node"] for event, payload in events if event == EVENT_NODE_STARTED]
     assert "plan" in started_nodes and "execute_ready" in started_nodes
-    assert events[-1][0] in TERMINAL_EVENTS
+    # The workflow-level terminal event is present and no task starts after
+    # it. (Node start/complete rows are written by the runner's event stream
+    # and race with the graph's own audit rows, so ordering against those is
+    # deliberately not asserted; task rows come from the graph itself and
+    # commit in graph execution order.)
+    assert any(event == EVENT_WORKFLOW_COMPLETED for event, _ in events)
+    terminal_index = max(
+        i for i, (event, _) in enumerate(events) if event in TERMINAL_EVENTS
+    )
+    assert not any(
+        event in (EVENT_TASK_STARTED, EVENT_TASK_FAILED)
+        for event, _ in events[terminal_index + 1 :]
+    )
 
     # Every llm_call is workflow-attributed (Phase 2 cost accounting).
     async with get_session_factory()() as session:
@@ -235,7 +254,7 @@ async def test_repeated_failures_escalate_and_decision_decides_outcome(
     assert detail.status == "waiting_approval"
     escalations = await _approvals(workflow_id)
     assert [a.action for a in escalations] == ["plan_approval", "failure_escalation"]
-    assert "failed_tasks" in escalations[1].payload_ref
+    assert "failed_tasks" in (escalations[1].payload_ref or "")
 
     # Approve the escalation → finish with partial results.
     await ApprovalService().decide(
@@ -276,11 +295,11 @@ async def test_edited_plan_is_validated_and_replaces_pending_tasks(
 
     edited = valid_plan_payload("User trimmed the scope.")
     edited["tasks"] = edited["tasks"][:1]  # one task only
-    detail = await ApprovalService().decide(
+    decision = await ApprovalService().decide(
         approval.id,
         ApprovalDecisionRequest(decision="approved", edited_plan=edited),
     )
-    assert detail.status == "waiting_approval"  # not resumed yet
+    assert decision.workflow_status == "waiting_approval"  # not resumed yet
 
     await WorkflowRunner(workflow_id).run()
     detail = await WorkflowService().get_workflow(workflow_id)

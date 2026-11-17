@@ -6,6 +6,10 @@ point the app's cached settings at them, and run real migrations. Without
 Docker they skip, so the suite stays green on machines without Docker.
 """
 
+from __future__ import annotations
+
+import asyncio
+import sys
 from collections.abc import AsyncIterator
 
 import pytest
@@ -16,6 +20,13 @@ from app.core.config import get_settings
 from app.db.session import dispose_engine, init_engine
 from app.integrations.redis import close_redis, init_redis
 from app.main import create_app
+
+# Windows dev machines only: psycopg (the checkpointer's sync-driver pool runs
+# in async mode) cannot use the default ProactorEventLoop. The selector loop
+# supports asyncpg as well, so the whole suite runs on one policy. CI (Linux)
+# is unaffected by its default selector policy.
+if sys.platform == "win32":
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 
 def _docker_available() -> bool:

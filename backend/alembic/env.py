@@ -5,6 +5,7 @@ alembic.ini — so CI and containers can point it at any database.
 """
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from logging.config import fileConfig
 
 from sqlalchemy import pool
@@ -38,7 +39,16 @@ def run_migrations_offline() -> None:
 
 
 def do_run_migrations(connection: Connection) -> None:
-    context.configure(connection=connection, target_metadata=target_metadata, compare_type=True)
+    # transaction_per_migration: each revision commits on its own. Migration
+    # 0003 opens a second (psycopg) connection whose CREATE INDEX CONCURRENTLY
+    # must wait for every older snapshot — with one chain-wide transaction it
+    # would deadlock against our own uncommitted statements.
+    context.configure(
+        connection=connection,
+        target_metadata=target_metadata,
+        compare_type=True,
+        transaction_per_migration=True,
+    )
     with context.begin_transaction():
         context.run_migrations()
 
@@ -55,7 +65,17 @@ async def run_async_migrations() -> None:
 
 
 def run_migrations_online() -> None:
-    asyncio.run(run_async_migrations())
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        asyncio.run(run_async_migrations())  # normal CLI invocation
+    else:
+        # Programmatic invocation from inside a running event loop (tests call
+        # alembic from async fixtures): a loop cannot be started in this
+        # thread, so hop to a worker thread with one of its own. The engine
+        # is created and disposed entirely within that thread/loop.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(asyncio.run, run_async_migrations()).result()
 
 
 if context.is_offline_mode():

@@ -1,7 +1,7 @@
 """Workflow-level LLM call attribution (Phase 2).
 
 Revision ID: 0004_llm_calls_workflow_id
-Revises: 0003_checkpoint_tables_and_workflow_inputs
+Revises: 0003_checkpoint_and_inputs
 Create Date: Phase 2
 
 The Project Manager plans BEFORE any task/agent_run exists, so its LLM calls
@@ -17,14 +17,22 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0004_llm_calls_workflow_id"
-down_revision: str = "0003_checkpoint_tables_and_workflow_inputs"
+down_revision: str = "0003_checkpoint_and_inputs"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    op.add_column("llm_calls", sa.Column("workflow_id", sa.Uuid(), nullable=True))
-    op.create_index("ix_llm_calls_workflow_id", "llm_calls", ["workflow_id"])
+    bind = op.get_bind()
+    # Guarded: 0001 builds from current ORM metadata, so a fresh database may
+    # already carry workflow_id + its index.
+    columns = {col["name"] for col in sa.inspect(bind).get_columns("llm_calls")}
+    if "workflow_id" not in columns:
+        op.add_column("llm_calls", sa.Column("workflow_id", sa.Uuid(), nullable=True))
+    if "ix_llm_calls_workflow_id" not in {
+        idx["name"] for idx in sa.inspect(bind).get_indexes("llm_calls")
+    }:
+        op.create_index("ix_llm_calls_workflow_id", "llm_calls", ["workflow_id"])
     op.execute(
         """
         UPDATE llm_calls

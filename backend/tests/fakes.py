@@ -371,6 +371,9 @@ class FakeOrchestrationStore:
         self.final_reports.append(report)
         return f"artifacts/{self.workflow_id}/final_report.json"
 
+    async def mark_running(self) -> None:
+        self.events.append(("workflow_resumed", {}))
+
     async def mark_completed(self) -> None:
         self.completed = True
         self.events.append(("research_completed", {}))
