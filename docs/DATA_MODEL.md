@@ -32,9 +32,11 @@ projects 1──n artifacts (task_artifacts references artifacts)
 | `tool_calls` | Every MCP/sandbox invocation | `agent_run_id`, `tool_name`, `args_digest` (redacted), `result_status`, `duration_ms` |
 | `approvals` | Human gate decisions | `workflow_id`, `task_id?`, `action` (what is approved), `payload_ref`, `status` (`pending/approved/rejected`), `requested_at`, `decided_by → users`, `decided_at`, `reason` |
 | `audit_log` | Append-only event stream | `workflow_id?`, `actor` (agent or user id), `event_type`, `payload jsonb`, `created_at` — no updates ever |
-| `mcp_tools` | Registered tools + allowlists | `server`, `tool_name`, `allowed_agents uuid[] or enum[]`, `risk_class` (`auto/approval_required/forbidden`) |
+| `mcp_tools` | Registered tools + allowlists | `server`, `tool_name`, `allowed_agents text[]` (agent names), `risk_class` (`auto/approval_required/forbidden`) |
 
 Indexes that matter: `tasks(workflow_id, status, depends_on)` for DAG scheduling; `llm_calls(created_at)` for cost rollups; `audit_log(workflow_id, created_at)`.
+
+Artifact history: `artifacts.version` is the producing task's attempt (plan artifacts use the plan revision). The diff endpoint compares an artifact with the previous version of the same file name produced by the same task; plan/final-report artifacts fall back to same-name history within the workflow. Older versions are never overwritten, so gate verdicts and the UI can always point at the exact payload they judged.
 
 ## Redis usage (ephemeral only)
 

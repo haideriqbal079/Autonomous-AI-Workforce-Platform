@@ -40,7 +40,7 @@ class ResearchPlan(BaseModel):
     strategy: str = Field(min_length=1)
     steps: list[PlanStep] = Field(min_length=1)
     planned_queries: list[str] = Field(min_length=1)
-    tool_support: Literal["none_available"]
+    tool_support: Literal["none_available", "web_search"]
 
 
 class Finding(BaseModel):
@@ -85,8 +85,16 @@ class ReportDraft(BaseModel):
 
 
 class SuppliedSource(BaseModel):
+    """A source consulted during the run.
+
+    ``supplied`` labels come from the user; ``web`` entries are built in code
+    from actual search-tool output (the model never writes this list). ``url``
+    is only present for web sources, so an invented URL cannot enter the report.
+    """
+
     label: str
-    origin: Literal["supplied"]
+    origin: Literal["supplied", "web"]
+    url: str | None = None
 
 
 class ResearchReport(BaseModel):

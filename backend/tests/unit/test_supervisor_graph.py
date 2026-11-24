@@ -16,7 +16,7 @@ tests cover the Postgres-backed store idempotency).
 """
 
 import dataclasses
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 from langgraph.checkpoint.memory import MemorySaver
@@ -27,8 +27,11 @@ from app.agents.orchestrator.graph import (
     build_supervisor_graph,
     resume_command,
 )
+from app.agents.orchestrator.scheduler import TaskView
 from app.agents.project_manager.agent import ProjectManagerAgent
 from app.agents.research_analyst.agent import ResearchAnalystAgent
+from app.agents.shared.base import BaseAgent
+from app.agents.shared.tasks import ArtifactDraft, TaskContext, TaskOutcome
 from app.agents.shared.tracking import BudgetExceededError, BudgetTracker, TrackingGateway
 from app.core.config import get_settings
 from tests.fakes import (
@@ -85,7 +88,7 @@ def _make(
 
     dispatches = {"n": 0}
 
-    def specialists(agent_name: str) -> ResearchAnalystAgent:
+    def specialists(agent_name: str) -> BaseAgent:
         # ``specialist_fail_after`` bounds how many task DISPATCHES get a
         # crashing gateway (0 = every dispatch fails; N = the first N).
         crash = False
@@ -266,7 +269,7 @@ class TestBudgetEnforcement:
         store = FakeOrchestrationStore()
         graph = build_supervisor_graph(
             pm=pm,
-            specialists=lambda name: ResearchAnalystAgent(  # type: ignore[arg-type]
+            specialists=lambda name: ResearchAnalystAgent(
                 FakeResearchGateway(research_responses())
             ),
             store=store,
@@ -297,3 +300,75 @@ class TestResumeDecisionContract:
         command = resume_command(decision)
         assert command.resume == decision
         assert isinstance(command, Command)
+
+
+class StubSpecialist(BaseAgent):
+    """Minimal specialist double: no LLM, records the dispatch context.
+
+    Registered under ``research_analyst`` (the plan's only assignable agent
+    until later milestones widen ``AVAILABLE_SPECIALISTS``) — proving the
+    orchestrator dispatches ANY BaseAgent through ``execute_task`` instead of
+    hard-coding the researcher."""
+
+    name = "research_analyst"
+
+    # Class-level: ``with_tracking`` rebuilds the agent per dispatch, so the
+    # recordings must be shared across the rebuilt copies.
+    received: ClassVar[list[tuple[TaskView, dict[str, str]]]] = []
+
+    def __init__(self, gateway: Any, **kwargs: Any) -> None:
+        super().__init__(gateway, **kwargs)
+
+    async def execute_task(self, task: TaskView, context: TaskContext) -> TaskOutcome:
+        self.received.append((task, dict(context)))
+        slug = task.title.lower().replace(" ", "-")
+        return TaskOutcome(
+            summary=f"stub result for {task.title}",
+            artifacts=[
+                ArtifactDraft(
+                    name=f"{slug}-notes.txt",
+                    kind="data",
+                    content={"title": task.title},
+                ),
+                ArtifactDraft(name="report.json", kind="report", content={"done": True}),
+            ],
+        )
+
+
+class TestSpecialistDispatch:
+    async def test_dispatches_any_baseagent_through_execute_task(self) -> None:
+        """The generalized seam: resolver → with_tracking → execute_task →
+        TaskOutcome → store.complete_task (multi-artifact, no researcher)."""
+        store = FakeOrchestrationStore()
+        pm = ProjectManagerAgent(FakePlanningGateway([dependent_plan_payload()]))
+        StubSpecialist.received.clear()
+        specialist = StubSpecialist(FakeResearchGateway(research_responses()))
+        graph = build_supervisor_graph(
+            pm=pm,
+            specialists=lambda name: specialist,
+            store=store,
+            budget=None,
+            call_sink_factory=lambda run_id: FakeLlmCallSink(),
+            checkpointer=MemorySaver(),
+        )
+        await _drive(graph, store, {"goal": "Assess the pilot.", "context": "ctx"})
+        assert store.completed is True
+        # Every task completed with BOTH artifacts persisted by the store.
+        assert store.artifact_names == [
+            "scan-a-notes.txt",
+            "report.json",
+            "scan-b-notes.txt",
+            "report.json",
+        ]
+        assert [task.title for task, _ in StubSpecialist.received] == ["Scan A", "Scan B"]
+        # First dispatch: the composed instruction, no upstream context.
+        first_task, first_context = StubSpecialist.received[0]
+        assert first_task.assigned_agent == "research_analyst"
+        assert first_context["instruction"] == (
+            "Scan A. Analyze supplied context for dimension A. "
+            "Acceptance criteria: Dimension A covered."
+        )
+        assert first_context["supplied_context"] == ""
+        # Dependent dispatch received its upstream artifact summaries.
+        _, second_context = StubSpecialist.received[1]
+        assert "summary of Scan A" in second_context["supplied_context"]

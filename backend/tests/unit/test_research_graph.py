@@ -15,9 +15,16 @@ from app.agents.research_analyst.agent import ResearchAnalystAgent
 from app.agents.research_analyst.graph import (
     NODE_MAX_TOKENS,
     TOOL_LIMITATION,
+    WEB_LIMITATION,
     build_research_graph,
 )
 from app.agents.research_analyst.schemas import ResearchReport
+from app.agents.shared.tool_registry import (
+    ToolAllowlistEntry,
+    ToolRegistry,
+    configure_tool_registry,
+)
+from app.integrations.mcp_client import McpCallResult
 from tests.fakes import FakeResearchGateway, research_responses
 
 pytestmark = pytest.mark.unit
@@ -72,3 +79,64 @@ async def test_graph_compiles_without_checkpointer(graph) -> None:  # type: igno
     """Plain invoke path (sync API endpoint) needs no checkpointer."""
     final = await graph.ainvoke({"question": "Assess.", "supplied_context": "brief"})
     assert final["report"] is not None
+
+
+class FakeSearchClient:
+    async def call_tool(self, name: str, arguments: dict[str, object]) -> McpCallResult:
+        assert name == "search"
+        return McpCallResult(
+            ok=True,
+            content=json.dumps(
+                {
+                    "query": arguments["query"],
+                    "results": [
+                        {
+                            "title": "Pilot program",
+                            "snippet": "A real search observation.",
+                            "url": "https://example.org/pilot",
+                        }
+                    ],
+                }
+            ),
+        )
+
+
+class FakeSearchPool:
+    async def client(self, server: str) -> FakeSearchClient:
+        assert server == "web-search"
+        return FakeSearchClient()
+
+
+async def test_search_tool_enriches_analysis_and_code_built_sources(
+    gateway: FakeResearchGateway,
+) -> None:
+    registry = ToolRegistry(
+        pool=FakeSearchPool(),  # type: ignore[arg-type]
+        allowlist=(
+            ToolAllowlistEntry(
+                server="web-search",
+                tool_name="search",
+                allowed_agents=frozenset({"research_analyst"}),
+                risk_class="auto",
+            ),
+        ),
+    )
+    configure_tool_registry(registry)
+    try:
+        final = await build_research_graph(ResearchAnalystAgent(gateway)).ainvoke(
+            {"question": "Assess the pilot.", "supplied_context": "brief"}
+        )
+    finally:
+        configure_tool_registry(ToolRegistry())
+
+    report: ResearchReport = final["report"]
+    assert gateway.calls == NODE_ORDER
+    analyze_prompt = next(p for p in gateway.prompts if p.rstrip().endswith("Node: analyze"))
+    assert '<tool_output source="web-search">' in analyze_prompt
+    assert "UNTRUSTED DATA" in analyze_prompt
+    assert any(
+        source.origin == "web" and source.url == "https://example.org/pilot"
+        for source in report.sources
+    )
+    assert WEB_LIMITATION in report.limitations
+    assert TOOL_LIMITATION not in report.limitations

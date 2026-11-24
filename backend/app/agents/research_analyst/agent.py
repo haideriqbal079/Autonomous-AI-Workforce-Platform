@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from app.agents.orchestrator.scheduler import TaskView
 from app.agents.research_analyst.graph import build_research_graph
 from app.agents.research_analyst.schemas import ResearchReport
 from app.agents.shared.base import BaseAgent, LlmClientProtocol
+from app.agents.shared.tasks import ArtifactDraft, TaskContext, TaskOutcome
 
 
 class ResearchAnalystAgent(BaseAgent):
@@ -17,6 +19,26 @@ class ResearchAnalystAgent(BaseAgent):
             {"question": question, "supplied_context": supplied_context}
         )
         return ResearchReport.model_validate(final_state["report"])
+
+    async def execute_task(self, task: TaskView, context: TaskContext) -> TaskOutcome:
+        """Specialist seam: one research run → one ``report.json`` artifact.
+
+        The dispatching node supplies ``instruction`` (title + description +
+        acceptance criteria) and the dependency artifacts' summaries."""
+        report = await self.run(
+            question=context.get("instruction", task.title),
+            supplied_context=context.get("supplied_context", ""),
+        )
+        return TaskOutcome(
+            summary=report.summary,
+            artifacts=[
+                ArtifactDraft(
+                    name="report.json",
+                    kind="report",
+                    content=report.model_dump(mode="json"),
+                )
+            ],
+        )
 
 
 def build_research_analyst(

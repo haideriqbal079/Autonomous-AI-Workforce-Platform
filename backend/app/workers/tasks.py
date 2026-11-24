@@ -23,6 +23,7 @@ from app.agents.research_analyst.schemas import (
     ResearchReport,
     Understanding,
 )
+from app.agents.shared.tool_registry import close_tool_registry, init_tool_registry
 from app.core.logging import log_extra, setup_logging
 from app.db.session import get_session_factory, init_engine
 from app.integrations import checkpoint as checkpoint_mod
@@ -92,10 +93,18 @@ async def startup(ctx: dict[str, Any]) -> None:
     await checkpoint_mod.init_checkpointer(
         serde=checkpoint_mod.build_serde(ORCHESTRATOR_STATE_TYPES)
     )
+    # Tools are optional: a server that cannot start must not stop the worker.
+    # The registry still enforces the allowlist, and agents report missing
+    # tools honestly instead of assuming they ran.
+    try:
+        await init_tool_registry()
+    except Exception as exc:  # noqa: BLE001  # see above
+        logger.warning("tool registry unavailable", extra=log_extra(error=str(exc)))
     logger.info("worker started", extra=log_extra(worker_id=ctx.get("worker_id", "unknown")))
 
 
 async def shutdown(ctx: dict[str, Any]) -> None:
+    await close_tool_registry()
     await checkpoint_mod.close_checkpointer()
     await close_redis()
     logger.info("worker stopped")

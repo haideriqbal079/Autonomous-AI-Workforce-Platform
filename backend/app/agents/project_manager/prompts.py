@@ -22,11 +22,38 @@ Hard rules, with no exceptions:
 - Dependencies must form a DAG: no cycles, no self-dependencies, and every
   dependency key must be the key of another task in this plan.
 - Each task needs at least one concrete, checkable acceptance criterion.
+- Every software_engineer task MUST be followed by exactly one code_reviewer
+  task and exactly one qa_engineer task, and both MUST list that
+  software_engineer task in depends_on. These gates are mandatory: without them
+  the implementation cannot be delivered. Do not add review/QA tasks for
+  research tasks.
 - Prefer the fewest tasks that cover the goal (granularity: 1-12 tasks);
   independent tasks must NOT depend on each other so they can run in parallel.
 - Respond with ONLY one JSON object matching the requested keys. No prose,
   no markdown fences.
 """
+
+
+AVAILABLE_SPECIALISTS_TEXT = (
+    "research_analyst (web-style research, analysis and synthesis with "
+    "citations; produces a structured report),\n"
+    "software_engineer (writes and executes small stdlib-only Python programs "
+    "in a secure sandbox; produces code files and an execution report — every "
+    "such task needs one code_reviewer and one qa_engineer task depending on "
+    "it),\n"
+    "code_reviewer (independently reviews code produced by software_engineer "
+    "for correctness, security, maintainability and quality; produces a "
+    "review verdict with blocking and non-blocking findings — it must depend "
+    "directly on the task that produces the code and can only review code, "
+    "never write it),\n"
+    "qa_engineer (independently verifies an implementation by running its "
+    "tests inside the sandbox and reporting evidence-based pass/fail/blocked "
+    "results against the acceptance criteria; it must depend directly on the "
+    "software_engineer task that produces the code, it never writes or fixes "
+    "code, and it cannot verify anything that has no tests — when a qa_engineer "
+    "task is planned, the software_engineer task must also produce its own "
+    "stdlib unittest tests)"
+)
 
 
 def plan_prompt(goal: str, supplied_context: str) -> str:
@@ -38,8 +65,7 @@ def plan_prompt(goal: str, supplied_context: str) -> str:
     return f"""\
 Decompose this user goal into a task DAG for the available specialist agents.
 
-Available specialist agents: research_analyst (web-style research, analysis
-and synthesis with citations; produces a structured report).
+Available specialist agents: {AVAILABLE_SPECIALISTS_TEXT}
 
 User goal:
 {goal}
@@ -73,8 +99,7 @@ def replan_prompt(
 Replan this workflow. Some tasks failed terminally after retries; produce a
 NEW task DAG covering the remaining work only. Do not re-plan completed work.
 
-Available specialist agents: research_analyst (research, analysis and
-synthesis; produces a structured report).
+Available specialist agents: {AVAILABLE_SPECIALISTS_TEXT}
 
 User goal:
 {goal}
@@ -89,6 +114,12 @@ Remaining tasks not yet started (carry over only if still needed):
 {pending_json}
 
 {error_feedback}
+
+Rules carried over from planning:
+- Every software_engineer task in the new plan needs exactly one code_reviewer
+  and one qa_engineer task depending directly on it (mandatory gates).
+- A task that is not in this plan and has not run yet is discarded, including
+  its gate tasks; keep an implementation's whole gate chain or none of it.
 
 Produce a JSON object with these keys:
 - "strategy": how this replan gets the workflow to done despite the failures

@@ -163,6 +163,7 @@ class WorkflowRunner:
             call_sink_factory=self._call_sink,
             max_parallel_tasks=settings.max_parallel_tasks,
             max_replans=settings.max_replans,
+            max_revisions=settings.max_revisions,
             checkpointer=checkpointer,
         )
 
@@ -262,7 +263,13 @@ class WorkflowRunner:
         registry = get_agent_registry()
         missing = [
             name
-            for name in ("project_manager", "research_analyst")
+            for name in (
+                "project_manager",
+                "research_analyst",
+                "software_engineer",
+                "code_reviewer",
+                "qa_engineer",
+            )
             if name not in registry.names()
         ]
         if missing:

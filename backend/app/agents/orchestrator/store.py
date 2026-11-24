@@ -14,14 +14,23 @@ implementation (tests/fakes.py has the in-memory double).
 
 from __future__ import annotations
 
+import json
 import logging
+from collections.abc import Sequence
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Protocol
 from uuid import UUID
 
+from app.agents.orchestrator.gates import GateSnapshot, GateVerdict
 from app.agents.orchestrator.scheduler import TaskView, can_retry
 from app.agents.project_manager.schemas import TaskPlan
-from app.agents.research_analyst.schemas import ResearchReport
+from app.agents.shared.tasks import (
+    TaskArtifactView,
+    TaskOutcome,
+    bounded_artifact_content,
+)
+from app.core.config import get_settings
 from app.core.logging import log_extra
 from app.db.repositories.orchestration import OrchestrationRepository
 from app.db.session import get_session_factory
@@ -33,7 +42,12 @@ from app.integrations.events import (
     publish_event,
 )
 from app.integrations.redis import get_redis
-from app.services.artifacts import write_final_report_file, write_plan_file
+from app.services.artifacts import (
+    read_artifact_content,
+    write_artifact_drafts,
+    write_final_report_file,
+    write_plan_file,
+)
 from app.services.emitter import WorkflowEventEmitter
 
 logger = logging.getLogger(__name__)
@@ -63,6 +77,28 @@ class OrchestrationStoreProtocol(Protocol):
 
     async def input_summaries(self, task_id: UUID) -> list[tuple[str, str]]: ...
 
+    async def input_artifacts(self, task_id: UUID) -> list[TaskArtifactView]:
+        """Dependency outputs for this task (by reference + bounded content)."""
+        ...
+
+    async def previous_outputs(self, task_id: UUID) -> list[TaskArtifactView]:
+        """This task's own latest outputs (what a revision starts from)."""
+        ...
+
+    async def gate_snapshot(self) -> GateSnapshot:
+        """Current review/QA verdicts per gate task + completed implementations."""
+        ...
+
+    async def reopen_for_revision(self, task_ids: Sequence[UUID]) -> int:
+        """Set tasks back to ``pending`` so they are dispatched again."""
+        ...
+
+    async def record_gate_event(
+        self, event_type: str, payload: dict[str, Any]
+    ) -> None:
+        """Audit + publish one gate transition (revision/gate passed/blocked)."""
+        ...
+
     async def begin_task(self, task_id: UUID, agent: str) -> UUID: ...
 
     async def complete_task(
@@ -71,8 +107,7 @@ class OrchestrationStoreProtocol(Protocol):
         agent_run_id: UUID,
         *,
         agent: str,
-        report: ResearchReport,
-        artifact_path: str,
+        outcome: TaskOutcome,
         usage: dict[str, int],
     ) -> None: ...
 
@@ -104,11 +139,15 @@ class OrchestrationStoreProtocol(Protocol):
         ...
 
 
-def escalation_summary(failed: list[dict[str, Any]]) -> str:
+def escalation_summary(
+    failed: list[dict[str, Any]], blocked_gates: Sequence[dict[str, Any]] = ()
+) -> str:
     """Compact JSON summary stored on the escalation approval row (payload_ref)."""
-    import json
-
-    return json.dumps({"failed_tasks": failed}, ensure_ascii=False, default=str)
+    return json.dumps(
+        {"failed_tasks": failed, "blocked_gates": list(blocked_gates)},
+        ensure_ascii=False,
+        default=str,
+    )
 
 
 class OrchestrationStore:
@@ -269,6 +308,181 @@ class OrchestrationStore:
         async with get_session_factory()() as session:
             return await OrchestrationRepository(session).input_artifact_summaries(task_id)
 
+    async def input_artifacts(self, task_id: UUID) -> list[TaskArtifactView]:
+        """Dependency outputs, by reference plus bounded inline payloads.
+
+        Context discipline (ARCHITECTURE §4) is enforced here: every artifact is
+        listed, but its payload is inlined only while the per-artifact and
+        workflow-attempt caps allow it. Consumers (e.g. the Code Reviewer) must
+        treat a ``None`` content as "by reference only".
+        """
+        async with get_session_factory()() as session:
+            rows = await OrchestrationRepository(session).input_artifact_rows(task_id)
+        settings = get_settings()
+        views: list[TaskArtifactView] = []
+        remaining = settings.context_artifacts_max_chars
+        for artifact in rows:
+            # UTF-8 worst case is 4 bytes per char: never read past the cap.
+            content = read_artifact_content(
+                artifact.path, max_bytes=settings.context_artifacts_max_chars * 4
+            )
+            inlined = None
+            if content is not None:
+                inlined = bounded_artifact_content(
+                    content, max_chars=min(settings.context_artifact_max_chars, remaining)
+                )
+            if inlined is not None:
+                remaining -= len(
+                    json.dumps(inlined, ensure_ascii=False, default=str)
+                )
+            views.append(
+                {
+                    "artifact_id": str(artifact.id),
+                    "task_id": str(getattr(artifact, "task_id", "") or ""),
+                    "name": Path(artifact.path).name,
+                    "kind": artifact.kind,
+                    "summary": artifact.summary or "",
+                    "path": artifact.path,
+                    "created_by": artifact.created_by_agent or "",
+                    "version": artifact.version,
+                    "content": inlined,
+                }
+            )
+        return views
+
+    async def previous_outputs(self, task_id: UUID) -> list[TaskArtifactView]:
+        """This task's own latest outputs, bounded like dependency artifacts.
+
+        A revision starts from exactly what was delivered last time (never from
+        an earlier attempt), while the previous versions remain in the database
+        as history.
+        """
+        async with get_session_factory()() as session:
+            repo = OrchestrationRepository(session)
+            task = await repo.get_task(task_id)
+            if task is None:
+                return []
+            grouped = await repo.output_artifacts_latest([task_id])
+        settings = get_settings()
+        views: list[TaskArtifactView] = []
+        remaining = settings.context_artifacts_max_chars
+        for artifact in grouped.get(task_id, []):
+            content = read_artifact_content(
+                artifact.path, max_bytes=settings.context_artifacts_max_chars * 4
+            )
+            inlined = None
+            if content is not None:
+                inlined = bounded_artifact_content(
+                    content,
+                    max_chars=min(settings.context_artifact_max_chars, remaining),
+                )
+            if inlined is not None:
+                remaining -= len(
+                    json.dumps(inlined, ensure_ascii=False, default=str)
+                )
+            views.append(
+                {
+                    "artifact_id": str(artifact.id),
+                    "task_id": str(task_id),
+                    "name": Path(artifact.path).name,
+                    "kind": artifact.kind,
+                    "summary": artifact.summary or "",
+                    "path": artifact.path,
+                    "created_by": artifact.created_by_agent or "",
+                    "version": artifact.version,
+                    "content": inlined,
+                }
+            )
+        return views
+
+    async def gate_snapshot(self) -> GateSnapshot:
+        """Read back the verdicts of the gate tasks' **current** attempts.
+
+        Verdicts live in the persisted review/QA artifacts (not in the model's
+        prose and not only in checkpoint state), so gate evaluation after a
+        restart sees exactly what was written.
+        """
+        async with get_session_factory()() as session:
+            repo = OrchestrationRepository(session)
+            tasks = await repo.list_tasks(self._workflow_id)
+            rows = await repo.current_verdict_artifacts(self._workflow_id)
+            implementations = [
+                task.id
+                for task in tasks
+                if task.assigned_agent == "software_engineer"
+            ]
+            runs = await repo.successful_run_counts(implementations)
+        settings = get_settings()
+        verdicts: dict[UUID, GateVerdict] = {}
+        for task, artifact in rows:
+            content = read_artifact_content(
+                artifact.path, max_bytes=settings.context_artifacts_max_chars * 4
+            )
+            report = content if isinstance(content, dict) else {}
+            raw_verdict = report.get("verdict")
+            verdicts[task.id] = GateVerdict(
+                task_id=task.id,
+                agent=task.assigned_agent,
+                attempt=task.attempt,
+                status=task.status,
+                verdict=raw_verdict if isinstance(raw_verdict, str) else None,
+                summary=(artifact.summary or str(report.get("summary") or ""))[:1000],
+                report=bounded_artifact_content(
+                    report, max_chars=settings.context_artifact_max_chars
+                )
+                or {},
+            )
+        return GateSnapshot(
+            verdicts=tuple(verdicts.values()),
+            implementation_attempts={
+                str(task_id): count for task_id, count in runs.items()
+            },
+        )
+
+    async def reopen_for_revision(self, task_ids: Sequence[UUID]) -> int:
+        """Return tasks to ``pending`` so the next wave dispatches them again.
+
+        Not a failure: the attempt counter (and the agent-run history) is kept,
+        so the new attempt's artifacts get a new version and the old review/QA
+        reports stay readable.
+        """
+        async with get_session_factory()() as session:
+            repo = OrchestrationRepository(session)
+            reopened = 0
+            for task_id in task_ids:
+                task = await repo.get_task(task_id)
+                if task is None or task.status == "pending":
+                    continue
+                await repo.set_task_status(task_id, "pending")
+                reopened += 1
+            await session.commit()
+        if reopened:
+            logger.info(
+                "tasks reopened for revision",
+                extra=log_extra(
+                    workflow_id=str(self._workflow_id), reopened=reopened
+                ),
+            )
+        return reopened
+
+    async def record_gate_event(
+        self, event_type: str, payload: dict[str, Any]
+    ) -> None:
+        async with get_session_factory()() as session:
+            repo = OrchestrationRepository(session)
+            audit = await repo.append_audit(
+                self._workflow_id, "orchestrator", event_type, payload
+            )
+            await session.commit()
+        await publish_event(
+            get_redis(),
+            self._workflow_id,
+            event_type,
+            payload,
+            audit_id=audit.id,
+            created_at=audit.created_at.isoformat(),
+        )
+
     async def begin_task(self, task_id: UUID, agent: str) -> UUID:
         async with get_session_factory()() as session:
             repo = OrchestrationRepository(session)
@@ -296,33 +510,49 @@ class OrchestrationStore:
         agent_run_id: UUID,
         *,
         agent: str,
-        report: ResearchReport,
-        artifact_path: str,
+        outcome: TaskOutcome,
         usage: dict[str, int],
     ) -> None:
+        """Persist a successful attempt: agent run, task → done, one artifact
+        row per outcome draft (files written by reference), completion event."""
         async with get_session_factory()() as session:
             repo = OrchestrationRepository(session)
             await repo.finish_agent_run(agent_run_id, success=True, token_usage=usage)
+            task = await repo.get_task(task_id)
+            if task is None:
+                raise LookupError(f"task {task_id} disappeared mid-flight")
             await repo.set_task_status(task_id, "done")
-            artifact = await repo.create_report_artifact(
-                self._workflow_id,
-                task_id,
-                path=artifact_path,
-                summary=report.summary,
-                created_by=agent,
-            )
+            artifact_paths = write_artifact_drafts(agent_run_id, outcome.artifacts)
+            artifact_ids: list[UUID] = []
+            for draft, artifact_path in zip(
+                outcome.artifacts, artifact_paths, strict=True
+            ):
+                artifact = await repo.create_task_artifact(
+                    self._workflow_id,
+                    task_id,
+                    path=artifact_path,
+                    summary=draft.summary or outcome.summary,
+                    kind=draft.kind,
+                    created_by=agent,
+                    # Version = producing attempt: a retry or gate-driven revision
+                    # writes a new version while older attempts stay as history.
+                    version=task.attempt,
+                )
+                artifact_ids.append(artifact.id)
+            # WS compatibility: the event keeps a single artifact_id — the
+            # first output (the Research Analyst's report in Phase 1/2).
+            payload: dict[str, Any] = {"task_id": str(task_id)}
+            if artifact_ids:
+                payload["artifact_id"] = str(artifact_ids[0])
             audit = await repo.append_audit(
-                self._workflow_id,
-                agent,
-                EVENT_TASK_COMPLETED,
-                {"task_id": str(task_id), "artifact_id": str(artifact.id)},
+                self._workflow_id, agent, EVENT_TASK_COMPLETED, payload
             )
             await session.commit()
         await publish_event(
             get_redis(),
             self._workflow_id,
             EVENT_TASK_COMPLETED,
-            {"task_id": str(task_id), "artifact_id": str(artifact.id)},
+            payload,
             audit_id=audit.id,
             created_at=audit.created_at.isoformat(),
         )
@@ -421,9 +651,16 @@ class OrchestrationStore:
 
     async def mark_failed(self, error: str) -> None:
         """Workflow-level failure: in-flight rows failed + failure report
-        artifact + terminal event (docs/ARCHITECTURE.md: never silently)."""
+        artifact + terminal event (docs/ARCHITECTURE.md: never silently).
+
+        Idempotent: the graph fails the workflow at the escalation gate and the
+        runner's settle step reasserts it, so a second call must not duplicate
+        the failure artifact or audit event."""
         async with get_session_factory()() as session:
             repo = OrchestrationRepository(session)
+            workflow = await repo.get_workflow(self._workflow_id)
+            if workflow is not None and workflow.status == "failed":
+                return
             await repo.fail_in_flight(self._workflow_id, error)
             usage = await repo.workflow_usage(self._workflow_id)
             await repo.set_workflow_status(self._workflow_id, "failed")

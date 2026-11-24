@@ -13,7 +13,8 @@ backend/
     db/
       models.py              # SQLAlchemy ORM models
       repositories/          # all DB queries live here; routers/services never write raw SQL
-    services/                # domain logic: workflow service, approval service, artifact store
+    services/                # domain logic: workflow, approvals, artifacts/diff, tool audit
+    mcp_servers/             # in-repo stdio MCP servers (web_search, filesystem)
     agents/
       shared/                # the ONLY cross-agent code: base agent, llm gateway, tool registry,
                              # prompts loader, state schema, message envelope
@@ -26,7 +27,7 @@ backend/
       code_reviewer/
     integrations/
       llm_gateway.py         # LlmGateway: provider-agnostic LLM access — routing, retries, cost accounting
-      mcp_client.py          # MCP connection + allowlist enforcement
+      mcp_client.py          # MCP lifecycle: stdio transport, health, retries, timeouts
       sandbox.py             # Docker sandbox runner client
     workers/
       main.py                # arq worker settings

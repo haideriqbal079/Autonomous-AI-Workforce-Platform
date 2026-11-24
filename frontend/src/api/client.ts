@@ -95,6 +95,25 @@ export interface ArtifactRead {
   path: string;
   summary: string | null;
   created_by_agent: string | null;
+  /** Producing task attempt (1 for the first implementation). */
+  version: number;
+}
+
+export interface ArtifactVersionRead {
+  id: string;
+  version: number;
+  kind: string;
+  path: string;
+  summary: string | null;
+  created_by_agent: string | null;
+}
+
+export interface ArtifactDiffResponse {
+  artifact: ArtifactVersionRead;
+  previous: ArtifactVersionRead | null;
+  diff: string;
+  truncated: boolean;
+  unavailable_reason: string | null;
 }
 
 export interface WorkflowDetailResponse {
@@ -192,6 +211,10 @@ export const api = {
       body: JSON.stringify(data),
     }),
   getWorkflow: (id: string) => request<WorkflowDetailResponse>(`/api/workflows/${id}`),
+  getArtifactDiff: (workflowId: string, artifactId: string) =>
+    request<ArtifactDiffResponse>(
+      `/api/workflows/${workflowId}/artifacts/${artifactId}/diff`,
+    ),
   resumeWorkflow: (id: string) =>
     request<WorkflowDetailResponse>(`/api/workflows/${id}/resume`, { method: "POST" }),
   listApprovals: (status?: string) =>

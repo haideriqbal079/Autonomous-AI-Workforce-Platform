@@ -65,6 +65,17 @@ services:
       REDIS_URL: redis://redis:6379/0
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-120b}
+      # Sandbox defaults (see app/core/config.py); override only if needed:
+      # SANDBOX_IMAGE: python:3.12-slim
+      # SANDBOX_EXEC_POLICY: auto
+    volumes:
+      # Sandbox runner (Phase 3): the worker launches hardened containers for
+      # untrusted generated code through the host Docker daemon. SECURITY:
+      # this socket is a root-equivalent privileged surface — the worker is
+      # the ONLY service that mounts it (never api/frontend), and the sandbox
+      # client strips all capabilities, network, and host env from the
+      # containers it launches (docs/ARCHITECTURE.md §6).
+      - /var/run/docker.sock:/var/run/docker.sock
     depends_on:
       postgres:
         condition: service_healthy

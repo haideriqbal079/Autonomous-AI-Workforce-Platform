@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, type WorkflowDetailResponse, type WorkflowEventMessage } from "../../api/client";
+import {
+  api,
+  type ArtifactDiffResponse,
+  type WorkflowDetailResponse,
+  type WorkflowEventMessage,
+} from "../../api/client";
 import { useWorkflowEvents } from "./useWorkflowEvents";
 
 const EVENT_LABELS: Record<string, string> = {
@@ -63,6 +68,7 @@ const TASK_STATUS_COLORS: Record<string, string> = {
   pending: "#888",
   ready: "#888",
   running: "#0a58ca",
+  review: "#9a6700",
   done: "green",
   failed: "crimson",
 };
@@ -77,6 +83,9 @@ export default function WorkflowDetailView({
   const [detail, setDetail] = useState<WorkflowDetailResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [resuming, setResuming] = useState(false);
+  const [diff, setDiff] = useState<ArtifactDiffResponse | null>(null);
+  const [diffLoading, setDiffLoading] = useState(false);
+  const [diffError, setDiffError] = useState<string | null>(null);
   const { events, status, terminal } = useWorkflowEvents(workflowId);
 
   const refresh = useCallback(async () => {
@@ -106,6 +115,19 @@ export default function WorkflowDetailView({
       setError(err instanceof Error ? err.message : "Resume failed");
     } finally {
       setResuming(false);
+    }
+  }
+
+  async function showDiff(artifactId: string): Promise<void> {
+    setDiffLoading(true);
+    setDiffError(null);
+    try {
+      setDiff(await api.getArtifactDiff(workflowId, artifactId));
+    } catch (err) {
+      setDiff(null);
+      setDiffError(err instanceof Error ? err.message : "Diff failed");
+    } finally {
+      setDiffLoading(false);
     }
   }
 
@@ -175,11 +197,50 @@ export default function WorkflowDetailView({
               <ul>
                 {detail.artifacts.map((artifact) => (
                   <li key={artifact.id}>
-                    <strong>{artifact.kind}</strong> {artifact.path}
+                    <strong>{artifact.kind}</strong> {artifact.path}{" "}
+                    <span style={{ color: "#888" }}>v{artifact.version}</span>{" "}
+                    {artifact.version > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => void showDiff(artifact.id)}
+                        disabled={diffLoading}
+                      >
+                        Diff vs previous
+                      </button>
+                    )}
                     {artifact.summary && <div style={{ color: "#555" }}>{artifact.summary}</div>}
                   </li>
                 ))}
               </ul>
+              {diffError && <p style={{ color: "crimson" }}>⚠ {diffError}</p>}
+              {diff && (
+                <div>
+                  <h3>
+                    Diff: {diff.artifact.path} (v{diff.previous?.version} → v
+                    {diff.artifact.version})
+                  </h3>
+                  {diff.unavailable_reason ? (
+                    <p style={{ color: "#555" }}>{diff.unavailable_reason}</p>
+                  ) : (
+                    <>
+                      <pre
+                        style={{
+                          background: "#f6f8fa",
+                          padding: "0.75rem",
+                          overflowX: "auto",
+                          maxHeight: 480,
+                          fontSize: "0.85em",
+                        }}
+                      >
+                        {diff.diff}
+                      </pre>
+                      {diff.truncated && (
+                        <p style={{ color: "#9a6700" }}>Diff truncated for display.</p>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
             </section>
           )}
 

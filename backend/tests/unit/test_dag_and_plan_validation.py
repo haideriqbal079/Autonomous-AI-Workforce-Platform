@@ -17,7 +17,11 @@ from app.agents.orchestrator.scheduler import (
     unfinished_tasks,
     wave_bounded,
 )
-from app.agents.project_manager.schemas import PlannedTask, TaskPlan
+from app.agents.project_manager.schemas import (
+    AVAILABLE_SPECIALISTS,
+    PlannedTask,
+    TaskPlan,
+)
 from app.agents.shared.validation import validate_task_plan
 from tests.fakes import dependent_plan_payload, valid_plan_payload
 
@@ -133,9 +137,12 @@ class TestPlanValidation:
         assert any("duplicate" in error for error in errors)
 
     def test_unavailable_agent_rejected(self) -> None:
-        # Schema level: the Pydantic validator is the first authority.
+        # ``software_engineer`` is a live specialist now, so an unknown name is
+        # what the allowlist must reject.
+        unknown = "definitely_not_an_agent"
         payload = valid_plan_payload()
-        payload["tasks"][0]["assigned_agent"] = "software_engineer"
+        payload["tasks"][0]["assigned_agent"] = unknown
+        # Schema level: the Pydantic validator is the first authority.
         with pytest.raises(ValidationError):
             TaskPlan.model_validate(payload)
 
@@ -146,7 +153,7 @@ class TestPlanValidation:
             title="Scan A",
             description="d",
             acceptance_criteria=["x"],
-            assigned_agent="software_engineer",
+            assigned_agent=unknown,
             depends_on=[],
         )
         second = PlannedTask.model_construct(
@@ -160,6 +167,13 @@ class TestPlanValidation:
         plan = TaskPlan.model_construct(strategy="s", tasks=[task, second])
         errors = validate_task_plan(plan)
         assert any("unavailable agent" in error for error in errors)
+
+    def test_every_available_specialist_is_accepted(self) -> None:
+        """Guards this file against re-staling when the allowlist widens."""
+        for agent in AVAILABLE_SPECIALISTS:
+            payload = valid_plan_payload()
+            payload["tasks"][0]["assigned_agent"] = agent
+            TaskPlan.model_validate(payload)
 
     def test_cycle_rejected(self) -> None:
         payload = valid_plan_payload()

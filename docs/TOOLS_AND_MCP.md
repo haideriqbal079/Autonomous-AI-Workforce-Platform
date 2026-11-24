@@ -6,6 +6,11 @@
 2. **Every tool call is audited** — server, tool name, redacted args digest, status, duration → `tool_calls` table.
 3. **Tool results are untrusted data.** They are wrapped in delimiters and passed as observations; agents are instructed (and state schemas designed) so tool output can never inject new goals into the workflow.
 
+Status: **implemented (Phase 3).** `web-search` and `filesystem` are in-repo
+stdio servers (`backend/app/mcp_servers/`); `sandbox-exec` is the built-in
+execution boundary, allowlisted like a server but executed by `SandboxClient`
+in the worker (never as an MCP server process).
+
 ## MCP servers (initial set)
 
 | Server | Provides | Used by | Risk class |
@@ -14,14 +19,15 @@
 | `web-fetch` | Fetch page content (sanitized to text) | Research Analyst | auto |
 | `filesystem` | Scoped read/write inside the project workspace | Software Engineer, Data Analyst | write: approval_required; read: auto |
 | `db-readonly` | Parameterized SELECT against the project's analytics DB | Data Analyst | auto (read-only role) |
-| `sandbox-exec` | Run code in the ephemeral Docker sandbox | Software Engineer, QA Engineer, Data Analyst | approval_required (first run per task), then auto within that task |
+| `sandbox-exec` | Run code in the ephemeral Docker sandbox (built-in tool, not a server process) | Software Engineer, QA Engineer, Data Analyst | approval_required (first run per task), then auto within that task; `SANDBOX_EXEC_POLICY=auto` is the development default |
 
 Anything that leaves the system boundary (email, Slack, external APIs, writes outside the workspace) starts as `forbidden` and is promoted deliberately, with a policy entry and audit note — deny by default.
 
 ## Architecture in code
 
 - `integrations/mcp_client.py` owns connections to MCP servers: startup/shutdown lifecycle, health checks, retries, and timeouts. One client instance per server, injected into the registry.
-- `agents/shared/tool_registry.py` exposes `get_tools(agent) -> list[Tool]` filtered by the `mcp_tools` allowlist table + built-in tools (sandbox). Agents receive ready `Tool` objects bound to their identity; they cannot construct raw MCP calls.
+- `agents/shared/tool_registry.py` exposes `get_tools(agent) -> list[Tool]` filtered by the `mcp_tools` allowlist table + built-in tools (sandbox). Agents receive ready `Tool` objects bound to their identity; they cannot construct raw MCP calls. `forbidden` entries are never handed out (and invoking one fails explicitly), `approval_required` is scoped to the task/run, and every attempt is audited with a **redacted** args digest (`tool_calls` when an `agent_run_id` exists, plus `audit_log`) — raw arguments are never stored. Startup loads the allowlist and caches advertised tool schemas; an unavailable server degrades to "tool missing", never a worker crash.
+- `web-search` exposes `search(query, limit)` (Wikipedia search API today; swap the provider inside the server). `filesystem` exposes `read_file`/`list_dir`/`write_file`, hard-scoped to `MCP_FILESYSTEM_ROOT` (`MCP_FILESYSTEM_ROOT`, default `data/workspace`): traversal, absolute paths, drive-relative paths and symlink escapes are rejected; reads/writes are byte-capped.
 - The **sandbox is not "just another tool"**: it is a hard execution boundary. `integrations/sandbox.py` enforces image pinning, no network, resource caps, timeouts, and captures stdout/stderr/exit code/files as artifacts. Agents only ever see a client API, never Docker directly.
 - Adding a capability = add/enable an MCP server + allowlist row + risk classification. No agent code changes — that is the point of the MCP boundary.
 

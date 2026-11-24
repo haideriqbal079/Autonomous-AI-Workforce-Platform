@@ -1,20 +1,31 @@
 """LangGraph supervisor graph (docs/ARCHITECTURE.md §5).
 
-    plan → plan_gate → execute_ready → evaluate ─┬→ execute_ready (next wave)
-                                                 ├→ replan → execute_ready
-                                                 ├→ escalate_gate ─┬→ finish
-                                                 │                 └→ END
-                                                 └→ finish → END
+    plan → plan_gate → execute_ready → check_gates → evaluate
+                                              ▲        ├→ execute_ready (next wave,
+                                              │        │   incl. gate revisions)
+                                              │        ├→ replan → execute_ready
+                                              │        ├→ escalate_gate ─┬→ finish
+                                              │        │                  └→ END
+                                              │        └→ finish → END
+                                              └───────────────────────────┘
 
 One node per orchestration step; specialist agents are invoked inside
-``execute_ready`` with bounded parallelism. The two human gates (plan
-approval, failure escalation) call LangGraph ``interrupt()``; every node
-transition is checkpointed (thread = workflow id) so a killed worker resumes
-from the last good state and an interrupt waits for the approvals API.
+``execute_ready`` with bounded parallelism. ``check_gates`` enforces the
+mandatory Code Reviewer and QA gates per implementation (docs/ARCHITECTURE.md
+§5): it reopens an implementation plus its gate tasks for a bounded revision,
+marks a gate as blocked (escalation) when it cannot be satisfied, or records
+that both gates passed for the current implementation attempt.
+
+The two human gates (plan approval, failure/blocked escalation) call LangGraph
+``interrupt()``; every node transition is checkpointed (thread = workflow id)
+so a killed worker resumes from the last good state and an interrupt waits for
+the approvals API.
 
 Resume contract: nodes containing ``interrupt()`` re-execute on resume, so
 every store side effect before the interrupt is idempotent (plan revision /
-pending approval existence keys).
+pending approval existence keys; task reopens only act on non-pending rows).
+Gate state is recomputed from the database on every pass, so a resumed run never
+trusts a stale checkpoint snapshot.
 """
 
 from __future__ import annotations
@@ -31,6 +42,17 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command, interrupt
 
+from app.agents.orchestrator.gates import (
+    GATE_BLOCKED,
+    GATE_PASSED,
+    GATE_REVISION,
+    IMPLEMENTATION_AGENT,
+    blocked_gates,
+    evaluate_gates,
+    feedback_for,
+    held_tasks,
+    unsatisfied_gates,
+)
 from app.agents.orchestrator.scheduler import (
     TaskView,
     all_done,
@@ -45,9 +67,14 @@ from app.agents.orchestrator.store import (
     escalation_summary,
 )
 from app.agents.project_manager.graph import ProjectManagerAgent, ReplanInputs
-from app.agents.research_analyst.agent import ResearchAnalystAgent
-from app.agents.research_analyst.schemas import ResearchReport
+from app.agents.shared.base import BaseAgent
+from app.agents.shared.tasks import TaskArtifactView, TaskContext
 from app.core.logging import log_extra
+from app.integrations.events import (
+    EVENT_GATE_BLOCKED,
+    EVENT_GATE_PASSED,
+    EVENT_REVISION_REQUESTED,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -58,12 +85,13 @@ ROUTE_FINISH = "finish"
 
 PLAN_GATE = "plan_gate"
 EXECUTE_READY = "execute_ready"
+CHECK_GATES = "check_gates"
 EVALUATE = "evaluate"
 REPLAN = "replan"
 ESCALATE_GATE = "escalate_gate"
 FINISH = "finish"
 
-SpecialistResolver = Callable[[str], ResearchAnalystAgent]
+SpecialistResolver = Callable[[str], BaseAgent]
 
 
 def _instruction_for(task: TaskView) -> str:
@@ -111,23 +139,36 @@ async def plan_gate_node(
 async def execute_ready_node(
     state: OrchestratorState,
     store: OrchestrationStoreProtocol,
-    specialists: Callable[[str], ResearchAnalystAgent],
+    specialists: SpecialistResolver,
     max_parallel: int,
+    max_revisions: int,
     budget: Any,
     call_sink_factory: Callable[[UUID], Any],
 ) -> dict[str, Any]:
     """Dispatch every dependency-satisfied pending task (bounded parallelism).
 
-    A task attempt: agent_run row → specialist subgraph run → artifact +
-    done, or a recorded failure (retry re-queues the task; terminal failure
-    marks it failed). DB status is the idempotency key: re-executed nodes
-    (worker crash mid-wave) never redo completed tasks.
+    Gate-aware dispatch (docs/ARCHITECTURE.md §5): the gate state is read from
+    the database, and tasks are withheld while a mandatory gap is open — a QA
+    task never runs before its implementation's review passes, and no task
+    consumes an implementation until both gates pass. A re-dispatched
+    implementation carries the bounded findings that triggered the revision and
+    its own latest outputs, so it revises the current work instead of starting
+    over.
+
+    The task's ``assigned_agent`` resolves through the registry; the agent's
+    gateway is wrapped in a TrackingGateway (per-attempt llm_calls sink +
+    shared budget) via ``with_tracking`` and the attempt runs through the
+    agent's ``execute_task`` → TaskOutcome. The store persists the outcome's
+    artifacts generically. DB status is the idempotency key: re-executed
+    nodes (worker crash mid-wave) never redo completed tasks.
     """
     from app.agents.shared.tracking import TrackingGateway
-    from app.services.artifacts import write_report_file
 
     tasks = await store.load_tasks()
-    ready = ready_tasks(tasks)
+    snapshot = await store.gate_snapshot()
+    gates = evaluate_gates(tasks, snapshot, revision_limit=max_revisions)
+    holds = held_tasks(tasks, gates)
+    ready = [task for task in ready_tasks(tasks) if task.id not in holds]
     if not ready:
         return {}
 
@@ -142,26 +183,35 @@ async def execute_ready_node(
                 supplied_context = "\n".join(
                     f"{label}: {summary}" for label, summary in summaries
                 )
+                # Artifacts travel by reference plus a bounded inline payload:
+                # specialists that must inspect real content (code review, QA)
+                # get it; everyone else keeps paying only for summaries.
+                artifacts = await store.input_artifacts(task.id)
+                revision, feedback, prior_artifacts = await _revision_context(
+                    store, tasks, snapshot, task
+                )
                 tracking = TrackingGateway(
                     agent.gateway,
                     call_sink_factory(agent_run_id),
                     budget=budget,
                 )
-                run_agent = ResearchAnalystAgent(
-                    tracking, model=agent.model, temperature=agent.temperature
+                outcome = await agent.with_tracking(tracking).execute_task(
+                    task,
+                    TaskContext(
+                        instruction=_instruction_for(task),
+                        supplied_context=supplied_context,
+                        artifacts=artifacts,
+                        revision=revision,
+                        feedback=feedback,
+                        prior_artifacts=prior_artifacts,
+                    ),
                 )
-                report: ResearchReport = await run_agent.run(
-                    question=_instruction_for(task), supplied_context=supplied_context
-                )
-                artifact_path = write_report_file(agent_run_id, report)
-                usage = _usage_dict(tracking)
                 await store.complete_task(
                     task.id,
                     agent_run_id,
                     agent=agent.name,
-                    report=report,
-                    artifact_path=artifact_path,
-                    usage=usage,
+                    outcome=outcome,
+                    usage=_usage_dict(tracking),
                 )
             except Exception as exc:
                 await store.fail_task(
@@ -175,10 +225,35 @@ async def execute_ready_node(
     logger.info(
         "wave executed",
         extra=log_extra(
-            workflow_id=str(getattr(store, "workflow_id", "")), tasks=len(ready)
+            workflow_id=str(getattr(store, "workflow_id", "")),
+            tasks=len(ready),
+            held=len(holds),
         ),
     )
     return {}
+
+
+async def _revision_context(
+    store: OrchestrationStoreProtocol,
+    tasks: list[TaskView],
+    snapshot: Any,
+    task: TaskView,
+) -> tuple[int, list[dict[str, Any]], list[TaskArtifactView]]:
+    """Bounded revision context for a re-dispatched implementation.
+
+    Only gate-driven revisions get it: the findings are re-derived from the
+    gate tasks' current artifacts at dispatch time (never from checkpoint
+    state), so a resumed run hands the Software Engineer the same feedback.
+    Ordinary failure retries carry no review/QA verdict and start fresh.
+    """
+    if task.assigned_agent != IMPLEMENTATION_AGENT:
+        return 0, [], []
+    feedback = feedback_for(tasks, snapshot, task.id)
+    if not feedback:
+        return 0, [], []
+    completed = int(snapshot.implementation_attempts.get(str(task.id), 0))
+    prior = await store.previous_outputs(task.id)
+    return max(1, completed), feedback, prior
 
 
 def _usage_dict(tracking: Any) -> dict[str, int]:
@@ -193,6 +268,54 @@ def _usage_dict(tracking: Any) -> dict[str, int]:
     return usage
 
 
+async def check_gates_node(
+    state: OrchestratorState,
+    store: OrchestrationStoreProtocol,
+    max_revisions: int,
+) -> dict[str, Any]:
+    """Enforce the mandatory review/QA gates after every execution wave.
+
+    Gate state is recomputed from the database (task rows + the review/QA
+    verdict artifacts of their **current** attempts) rather than trusted from
+    checkpoint state, so a resumed worker sees exactly what was persisted.
+
+    Actions, per implementation:
+
+    - ``revision`` → reopen the implementation and its review/QA tasks; the
+      next wave re-implements, re-reviews and re-tests the current work.
+      Reopening is idempotent (non-pending rows only), so a re-executed node
+      after a crash does not disturb a revision already in flight.
+    - ``blocked`` → record the transition; ``evaluate`` routes to the human
+      escalation gate (never a silent success, never an ordinary retry).
+    - ``passed`` → record the transition once (both verdicts cover the current
+      implementation attempt).
+    """
+    tasks = await store.load_tasks()
+    snapshot = await store.gate_snapshot()
+    gates = evaluate_gates(tasks, snapshot, revision_limit=max_revisions)
+    previous = state.get("gates") or {}
+    gate_state: dict[str, dict[str, Any]] = {}
+    blocked = False
+    for gate in gates:
+        key = str(gate.implementation.id)
+        projection = gate.to_state()
+        gate_state[key] = projection
+        before = previous.get(key, {}).get("state")
+        if gate.state == GATE_REVISION:
+            await store.reopen_for_revision(
+                [gate.implementation.id, *sorted(gate.gate_task_ids(), key=str)]
+            )
+            if before != GATE_REVISION:
+                await store.record_gate_event(EVENT_REVISION_REQUESTED, projection)
+        elif gate.state == GATE_BLOCKED:
+            blocked = True
+            if before != GATE_BLOCKED:
+                await store.record_gate_event(EVENT_GATE_BLOCKED, projection)
+        elif gate.state == GATE_PASSED and before != GATE_PASSED:
+            await store.record_gate_event(EVENT_GATE_PASSED, projection)
+    return {"gates": gate_state, "gates_blocked": blocked}
+
+
 async def evaluate_node(
     state: OrchestratorState,
     store: OrchestrationStoreProtocol,
@@ -200,7 +323,12 @@ async def evaluate_node(
 ) -> dict[str, Any]:
     """Decide the next step from DB task statuses (source of truth)."""
     tasks = await store.load_tasks()
-    if all_done(tasks):
+    if state.get("gates_blocked"):
+        # A mandatory gate cannot be satisfied automatically (missing or
+        # unusable verdict, failed gate task, QA blocked, revision budget
+        # exhausted): a human decides, exactly like exhausted retries.
+        route = ROUTE_ESCALATE
+    elif all_done(tasks):
         route = ROUTE_FINISH
     elif terminally_failed(tasks):
         route = ROUTE_REPLAN if state.get("replans", 0) < max_replans else ROUTE_ESCALATE
@@ -244,37 +372,69 @@ async def replan_node(
 async def escalate_gate_node(
     state: OrchestratorState, store: OrchestrationStoreProtocol
 ) -> dict[str, Any]:
-    """Retries and replans are exhausted with tasks still failing: hand the
-    decision to a human. Approve → finish with partial results; reject → fail."""
+    """Automatic progress is exhausted (terminal failures, a blocked mandatory
+    gate, or the revision limit): hand the decision to a human.
+
+    Approve → finish with partial results, explicitly marked as unverified when
+    a mandatory gate never passed; reject → fail. ``blocked`` gates are never
+    converted into a code revision or a successful delivery here.
+    """
     summaries = await store.task_summaries()
     failed = summaries.get("failed", [])
-    approval_id = await store.ensure_escalation_approval(escalation_summary(failed))
+    blocked = blocked_gates(state.get("gates"))
+    approval_id = await store.ensure_escalation_approval(
+        escalation_summary(failed, blocked)
+    )
     decision: Any = interrupt(
         {
             "action": ESCALATION_APPROVAL_ACTION,
             "approval_id": str(approval_id),
             "failed_tasks": failed,
+            "blocked_gates": blocked,
         }
     )
     if not isinstance(decision, dict) or decision.get("decision") != "approved":
+        note = _decision_reason(decision) or "escalation rejected"
+        # Fail the workflow at the point of rejection (not only in the runner's
+        # settle step) so every caller observes the terminal outcome; the
+        # production store's mark_failed is idempotent for the settle fallback.
+        await store.mark_failed(note)
         return {
             "escalation_rejected": True,
-            "failure_note": _decision_reason(decision) or "escalation rejected",
+            "failure_note": note,
         }
     return {"failure_note": "completed after approved failure escalation"}
 
 
 async def finish_node(
-    state: OrchestratorState, store: OrchestrationStoreProtocol
+    state: OrchestratorState,
+    store: OrchestrationStoreProtocol,
+    max_revisions: int,
 ) -> dict[str, Any]:
     """Aggregate outcomes into the final report artifact and complete the
-    workflow (idempotent: re-execution after a crash rewrites the same rows)."""
+    workflow (idempotent: re-execution after a crash rewrites the same rows).
+
+    Delivery is only reported as verified when every mandatory review/QA gate
+    passed for the current implementation (recomputed from the database, not
+    trusted from the checkpoint). Otherwise the report says
+    ``completed_unverified`` — an approved escalation never disguises missing
+    verification as success.
+    """
     tasks = await store.load_tasks()
+    snapshot = await store.gate_snapshot()
+    gates = evaluate_gates(tasks, snapshot, revision_limit=max_revisions)
+    gate_state = {str(gate.implementation.id): gate.to_state() for gate in gates}
+    unsatisfied = unsatisfied_gates(gate_state)
+    verified = not unsatisfied
     usage = await store.workflow_usage()
     report = {
         "goal": state.get("goal", ""),
-        "status": "completed",
+        "status": "completed" if verified else "completed_unverified",
         "note": state.get("failure_note"),
+        "delivery": {
+            "verified": verified,
+            "gates": list(gate_state.values()),
+        },
         "usage": usage,
         "tasks": [
             {
@@ -287,12 +447,23 @@ async def finish_node(
         ],
     }
     failed = [task for task in tasks if task.status != "done"]
-    summary = (
-        f"Completed with {len(failed)} unresolved task(s)" if failed else "All tasks completed"
-    )
+    if failed:
+        summary = f"Completed with {len(failed)} unresolved task(s)"
+    elif not verified:
+        summary = (
+            "Completed without verified delivery: "
+            f"{len(unsatisfied)} mandatory gate(s) did not pass"
+        )
+    else:
+        summary = "All tasks completed"
     path = await store.write_final_report(report, summary=summary)
     await store.mark_completed()
-    return {"failure_note": state.get("failure_note"), "route": None, "final_report": path}
+    return {
+        "failure_note": state.get("failure_note"),
+        "route": None,
+        "gates": gate_state,
+        "final_report": path,
+    }
 
 
 def _decision_reason(decision: Any) -> str:
@@ -323,19 +494,22 @@ def _route_after_escalate_gate(state: OrchestratorState) -> str:
 def build_supervisor_graph(
     *,
     pm: ProjectManagerAgent,
-    specialists: Callable[[str], ResearchAnalystAgent],
+    specialists: SpecialistResolver,
     store: OrchestrationStoreProtocol,
     budget: Any,
     call_sink_factory: Callable[[UUID], Any],
     max_parallel_tasks: int = 3,
     max_replans: int = 2,
+    max_revisions: int = 2,
     checkpointer: BaseCheckpointSaver[Any] | None = None,
 ) -> CompiledStateGraph[OrchestratorState, None, OrchestratorState, OrchestratorState]:
     """Compile the supervisor graph with orchestration dependencies bound in.
 
     ``budget``/``call_sink_factory`` come from the runner (per-workflow token
     cap and per-agent-run llm_calls sink); ``specialists`` resolves the
-    registry agent for a task's ``assigned_agent``.
+    registry agent for a task's ``assigned_agent``. ``max_revisions`` bounds
+    gate-driven revisions of an implementation (initial implementation plus at
+    most that many revised attempts) before a human is asked.
     """
     graph = StateGraph(OrchestratorState)
     graph.add_node(PLAN, partial(plan_node, pm=pm, store=store))
@@ -347,23 +521,28 @@ def build_supervisor_graph(
             store=store,
             specialists=specialists,
             max_parallel=max_parallel_tasks,
+            max_revisions=max_revisions,
             budget=budget,
             call_sink_factory=call_sink_factory,
         ),
+    )
+    graph.add_node(
+        CHECK_GATES, partial(check_gates_node, store=store, max_revisions=max_revisions)
     )
     graph.add_node(
         EVALUATE, partial(evaluate_node, store=store, max_replans=max_replans)
     )
     graph.add_node(REPLAN, partial(replan_node, store=store, pm=pm))
     graph.add_node(ESCALATE_GATE, partial(escalate_gate_node, store=store))
-    graph.add_node(FINISH, partial(finish_node, store=store))
+    graph.add_node(FINISH, partial(finish_node, store=store, max_revisions=max_revisions))
 
     graph.add_edge(START, PLAN)
     graph.add_edge(PLAN, PLAN_GATE)
     graph.add_conditional_edges(
         PLAN_GATE, _route_after_plan_gate, {END: END, EXECUTE_READY: EXECUTE_READY}
     )
-    graph.add_edge(EXECUTE_READY, EVALUATE)
+    graph.add_edge(EXECUTE_READY, CHECK_GATES)
+    graph.add_edge(CHECK_GATES, EVALUATE)
     graph.add_conditional_edges(
         EVALUATE,
         _route_after_evaluate,
@@ -395,6 +574,7 @@ def resume_command(decision: dict[str, Any]) -> Command[Any]:
 
 
 __all__ = [
+    "CHECK_GATES",
     "ESCALATE_GATE",
     "EVALUATE",
     "EXECUTE_READY",

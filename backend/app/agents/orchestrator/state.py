@@ -1,5 +1,5 @@
-"""Supervisor graph state (docs/ARCHITECTURE.md: plan → execute → evaluate →
-(replan | approve | finish) loop)."""
+"""Supervisor graph state (docs/ARCHITECTURE.md: plan → execute → gates →
+evaluate → (replan | approve | finish) loop)."""
 
 from __future__ import annotations
 
@@ -30,6 +30,15 @@ class OrchestratorState(TypedDict, total=False):
 
     # Evaluate's routing decision ("execute" | "replan" | "escalate" | "finish").
     route: str
+
+    # Review/QA gate state: implementation task id -> checkpoint-safe projection
+    # (plain JSON types only; docs/ARCHITECTURE.md §5). Recomputed from the DB on
+    # every gate check, so it survives interruption and never carries a runtime
+    # object such as a TaskView.
+    gates: dict[str, dict[str, Any]]
+    # A gate could not be satisfied automatically (missing/unusable/stale
+    # verdict, failed gate task, blocked QA, exhausted revision budget).
+    gates_blocked: bool
 
     # Reserved for future phases (aggregated artifacts registry).
     extras: dict[str, Any]

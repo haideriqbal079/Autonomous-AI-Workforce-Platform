@@ -12,13 +12,17 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Mapping, Sequence
-from typing import Any, ClassVar, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol, Self, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
 from app.agents.shared.errors import AgentOutputError
+from app.agents.shared.tasks import TaskContext, TaskOutcome
 from app.core.logging import log_extra
 from app.integrations.llm_gateway import LLMResponse
+
+if TYPE_CHECKING:
+    from app.agents.orchestrator.scheduler import TaskView
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +54,12 @@ class LlmClientProtocol(Protocol):
 
 
 class BaseAgent:
-    """Common agent plumbing. Subclasses set ``name`` and build their graph."""
+    """Common agent plumbing. Subclasses set ``name`` and build their graph.
+
+    Specialists additionally implement :meth:`execute_task` — the seam the
+    orchestrator dispatches through (``TaskOutcome``/``TaskContext`` in
+    ``shared.tasks``); agents that are only driven directly (e.g. the Project
+    Manager) leave the default raise in place."""
 
     name: ClassVar[str]
 
@@ -64,6 +73,30 @@ class BaseAgent:
         self.gateway = gateway
         self.model = model or gateway.default_model
         self.temperature = temperature
+
+    async def execute_task(self, task: TaskView, context: TaskContext) -> TaskOutcome:
+        """Run one task attempt and return its structured outcome.
+
+        Default: raise — only specialists may be dispatched by the
+        orchestrator, and dispatch must fail loudly against an agent that
+        does not implement the contract."""
+        raise NotImplementedError(f"{type(self).__name__} does not implement execute_task")
+
+    def with_tracking(self, tracking: LlmClientProtocol) -> Self:
+        """Rebuild this agent around ``tracking`` (same model/temperature).
+
+        The orchestrator wraps each agent's gateway in a TrackingGateway per
+        attempt; agents never construct tracking themselves. Agents with
+        extra injected dependencies preserve them via ``_extra_init_kwargs``.
+        """
+        return type(self)(
+            tracking, model=self.model, temperature=self.temperature,
+            **self._extra_init_kwargs(),
+        )
+
+    def _extra_init_kwargs(self) -> dict[str, Any]:
+        """Constructor kwargs subclasses must carry through a rebuild."""
+        return {}
 
     async def complete_structured(
         self,

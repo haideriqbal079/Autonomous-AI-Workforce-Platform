@@ -233,53 +233,137 @@ class OrchestrationRepository:
         if token_usage:
             agent_run.token_usage = token_usage
 
-    async def create_report_artifact(
+    async def create_task_artifact(
         self,
         workflow_id: UUID,
         task_id: UUID,
         *,
         path: str,
         summary: str,
+        kind: str = "report",
         created_by: str,
+        version: int = 1,
     ) -> Artifact:
+        """One task output artifact row (``kind`` per docs/DATA_MODEL.md) plus
+        its ``role="output"`` link to the producing task.
+
+        ``version`` is the producing task's attempt, so a re-dispatched task
+        (retry or gate-driven revision) writes a new version while the previous
+        attempt's artifacts stay in the database as history.
+        """
         artifact = Artifact(
             workflow_id=workflow_id,
-            kind="report",
+            kind=kind[:40],
             path=path,
             summary=summary[:1000],
             created_by_agent=created_by,
+            version=version,
         )
         self._session.add(artifact)
         await self._session.flush()
         self._session.add(TaskArtifact(task_id=task_id, artifact_id=artifact.id, role="output"))
         return artifact
 
+    async def output_artifacts_latest(
+        self, task_ids: list[UUID]
+    ) -> dict[UUID, list[Artifact]]:
+        """Each task's output artifacts from its **latest attempt** only.
+
+        Gate consumers must judge the current implementation, never a mix of
+        attempts; older versions remain queryable as history (the API reads
+        artifact rows directly).
+        """
+        if not task_ids:
+            return {}
+        rows = (
+            await self._session.execute(
+                select(TaskArtifact.task_id, Artifact)
+                .join(Artifact, Artifact.id == TaskArtifact.artifact_id)
+                .where(
+                    TaskArtifact.role == "output",
+                    TaskArtifact.task_id.in_(task_ids),
+                )
+                .order_by(Artifact.created_at, Artifact.id)
+            )
+        ).all()
+        latest: dict[UUID, int] = {}
+        for task_id, artifact in rows:
+            latest[task_id] = max(latest.get(task_id, 0), artifact.version)
+        grouped: dict[UUID, list[Artifact]] = {}
+        for task_id, artifact in rows:
+            if artifact.version == latest.get(task_id):
+                grouped.setdefault(task_id, []).append(artifact)
+        return grouped
+
+    async def current_verdict_artifacts(
+        self, workflow_id: UUID
+    ) -> list[tuple[Task, Artifact]]:
+        """Review/QA verdict artifacts produced by their task's current attempt.
+
+        Comparing ``artifacts.version`` with ``tasks.attempt`` ties a verdict to
+        the attempt that produced it: a re-dispatched gate task whose new
+        attempt wrote no verdict yet has no entry here (the old verdict does
+        not stand in for it).
+        """
+        rows = (
+            await self._session.execute(
+                select(Task, Artifact)
+                .join(TaskArtifact, TaskArtifact.task_id == Task.id)
+                .join(Artifact, Artifact.id == TaskArtifact.artifact_id)
+                .where(
+                    Task.workflow_id == workflow_id,
+                    Task.assigned_agent.in_(("code_reviewer", "qa_engineer")),
+                    Artifact.kind.in_(("review", "qa_report")),
+                    Artifact.version == Task.attempt,
+                )
+                .order_by(Artifact.created_at, Artifact.id)
+            )
+        ).all()
+        return [(task, artifact) for task, artifact in rows]
+
+    async def successful_run_counts(self, task_ids: list[UUID]) -> dict[UUID, int]:
+        """Completed implementations per task (successful agent runs)."""
+        if not task_ids:
+            return {}
+        rows = (
+            await self._session.execute(
+                select(AgentRun.task_id, func.count())
+                .where(
+                    AgentRun.task_id.in_(task_ids),
+                    AgentRun.status == "success",
+                )
+                .group_by(AgentRun.task_id)
+            )
+        ).all()
+        return {task_id: int(count) for task_id, count in rows}
+
     async def input_artifact_summaries(self, task_id: UUID) -> list[tuple[str, str]]:
         """(label, summary) pairs for artifacts produced by this task's
-        dependencies (context discipline: summaries, never full payloads)."""
+        dependencies (context discipline: summaries, never full payloads).
+
+        Only the dependencies' latest attempt is included: after a gate-driven
+        revision, downstream work sees the current implementation's summaries,
+        not one per historical attempt.
+        """
         task = await self.get_task(task_id)
         if task is None or not task.depends_on:
             return []
-        conditions = [
-            TaskArtifact.role == "output",
-            Task.id.in_(task.depends_on),
-        ]
-        rows = (
-            (
-                await self._session.execute(
-                    select(Artifact)
-                    .join(TaskArtifact, TaskArtifact.artifact_id == Artifact.id)
-                    .join(Task, Task.id == TaskArtifact.task_id)
-                    .where(*conditions)
-                    .order_by(Artifact.created_at)
-                )
-            )
-            .scalars()
-            .all()
-        )
+        grouped = await self.output_artifacts_latest(list(task.depends_on))
         return [
-            (f"artifact:{artifact.id}", artifact.summary or artifact.path) for artifact in rows
+            (f"artifact:{artifact.id}", artifact.summary or artifact.path)
+            for dep in task.depends_on
+            for artifact in grouped.get(dep, [])
         ]
+
+    async def input_artifact_rows(self, task_id: UUID) -> list[Artifact]:
+        """Artifact rows produced by this task's dependencies' latest attempt
+        (in dependency order); the caller decides what to inline from each
+        row's ``path``."""
+        task = await self.get_task(task_id)
+        if task is None or not task.depends_on:
+            return []
+        grouped = await self.output_artifacts_latest(list(task.depends_on))
+        return [artifact for dep in task.depends_on for artifact in grouped.get(dep, [])]
 
     async def task_summaries_by_status(
         self, workflow_id: UUID

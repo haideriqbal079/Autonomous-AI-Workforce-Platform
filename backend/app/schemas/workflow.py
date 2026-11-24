@@ -63,6 +63,29 @@ class ArtifactRead(BaseModel):
     path: str
     summary: str | None
     created_by_agent: str | None
+    # Producing task attempt (1 for the first implementation). Enables the UI to
+    # offer a diff against the previous attempt.
+    version: int = 1
+
+
+class ArtifactVersionRead(BaseModel):
+    id: UUID
+    version: int
+    kind: str
+    path: str
+    summary: str | None
+    created_by_agent: str | None
+
+
+class ArtifactDiffResponse(BaseModel):
+    """Unified diff between an artifact and the previous attempt of the same file."""
+
+    artifact: ArtifactVersionRead
+    previous: ArtifactVersionRead | None
+    diff: str
+    truncated: bool
+    # Set when there is nothing to diff (no earlier version, unreadable payload).
+    unavailable_reason: str | None = None
 
 
 class WorkflowDetailResponse(BaseModel):

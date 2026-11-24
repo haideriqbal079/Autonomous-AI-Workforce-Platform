@@ -22,10 +22,12 @@ from app.integrations.events import TERMINAL_EVENTS, event_channel
 from app.integrations.queue import QueueNotAvailableError
 from app.integrations.redis import get_redis
 from app.schemas.workflow import (
+    ArtifactDiffResponse,
     WorkflowCreatedResponse,
     WorkflowCreateRequest,
     WorkflowDetailResponse,
 )
+from app.services.artifact_diff import build_artifact_diff
 from app.services.workflows import (
     ProjectNotFoundError,
     WorkflowNotFoundError,
@@ -59,6 +61,30 @@ async def get_workflow(workflow_id: UUID) -> WorkflowDetailResponse:
         return await WorkflowService().get_workflow(workflow_id)
     except WorkflowNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.get(
+    "/{workflow_id}/artifacts/{artifact_id}/diff",
+    response_model=ArtifactDiffResponse,
+)
+async def get_artifact_diff(
+    workflow_id: UUID, artifact_id: UUID
+) -> ArtifactDiffResponse:
+    """Diff an artifact against the previous attempt of the same file.
+
+    Returns 200 with ``unavailable_reason`` when there is no earlier version;
+    that is a normal first-attempt state, not an error.
+    """
+    from app.db.session import get_session_factory
+
+    async with get_session_factory()() as session:
+        result = await build_artifact_diff(session, workflow_id, artifact_id)
+    if result is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="artifact not found for this workflow",
+        )
+    return result
 
 
 @router.post("/{workflow_id}/resume", response_model=WorkflowDetailResponse)

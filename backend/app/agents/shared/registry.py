@@ -2,7 +2,7 @@
 
 Per-agent model selection is configuration, not code (ARCHITECTURE.md): each
 agent's model defaults to the provider default and can be overridden by its
-``<agent>_model`` settings field (env ``RESEARCH_ANALYST_MODEL`` for this slice).
+``<agent>_model`` settings field (e.g. env ``SOFTWARE_ENGINEER_MODEL``).
 Adding an agent = adding a build function + a model-field mapping entry.
 """
 
@@ -22,6 +22,9 @@ logger = logging.getLogger(__name__)
 AGENT_MODEL_FIELDS: dict[str, str] = {
     "project_manager": "project_manager_model",
     "research_analyst": "research_analyst_model",
+    "software_engineer": "software_engineer_model",
+    "code_reviewer": "code_reviewer_model",
+    "qa_engineer": "qa_engineer_model",
 }
 
 
@@ -57,12 +60,18 @@ def build_registry(
     """Build agents against the shared gateway with per-agent model overrides."""
     if builders is None:
         # Imported here to avoid a module-level agents->shared import cycle.
+        from app.agents.code_reviewer.agent import build_code_reviewer
         from app.agents.project_manager.agent import build_project_manager
+        from app.agents.qa_engineer.agent import build_qa_engineer
         from app.agents.research_analyst.agent import build_research_analyst
+        from app.agents.software_engineer.agent import build_software_engineer
 
         builders = {
             "project_manager": build_project_manager,
             "research_analyst": build_research_analyst,
+            "software_engineer": build_software_engineer,
+            "code_reviewer": build_code_reviewer,
+            "qa_engineer": build_qa_engineer,
         }
     agents: dict[str, BaseAgent] = {}
     for name, builder in builders.items():

@@ -13,8 +13,13 @@ from __future__ import annotations
 from pydantic import BaseModel, Field, field_validator
 
 # Specialists the PM may assign in this phase. Phase 3+ widens this as
-# Software Engineer / QA / Reviewer land (docs/ROADMAP.md).
-AVAILABLE_SPECIALISTS: tuple[str, ...] = ("research_analyst",)
+# more agents land (docs/ROADMAP.md) — software_engineer landed in Phase 3.
+AVAILABLE_SPECIALISTS: tuple[str, ...] = (
+    "research_analyst",
+    "software_engineer",
+    "code_reviewer",
+    "qa_engineer",
+)
 
 
 class PlannedTask(BaseModel):

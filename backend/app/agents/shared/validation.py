@@ -11,6 +11,13 @@ from __future__ import annotations
 
 from app.agents.project_manager.schemas import AVAILABLE_SPECIALISTS, TaskPlan
 
+# Mandatory review/QA gate chain (docs/ARCHITECTURE.md §5). Kept as plain
+# names here to avoid a shared → orchestrator import; ``orchestrator.gates``
+# resolves the association structurally from these same agent names.
+IMPLEMENTATION_AGENT = "software_engineer"
+REVIEW_AGENT = "code_reviewer"
+QA_AGENT = "qa_engineer"
+
 
 def validate_task_plan(
     plan: TaskPlan, *, allowed_agents: tuple[str, ...] | None = None
@@ -43,6 +50,8 @@ def validate_task_plan(
                 f"(available: {sorted(allowed)})"
             )
 
+    errors.extend(_gate_chain_errors(plan))
+
     cycle = _find_cycle(plan)
     if cycle:
         errors.append(f"dependency cycle detected: {' -> '.join(cycle)}")
@@ -50,6 +59,50 @@ def validate_task_plan(
     if not errors and not keys:
         errors.append("plan has no tasks")
     return errors
+
+
+def _gate_chain_errors(plan: TaskPlan) -> list[str]:
+    """Every implementation needs exactly one review and one QA gate.
+
+    The association is structural (direct ``depends_on`` edge), so several
+    implementations keep independent gate chains instead of sharing one global
+    verdict (docs/ARCHITECTURE.md §5).
+    """
+    errors: list[str] = []
+    gates = {REVIEW_AGENT: "review", QA_AGENT: "QA"}
+    for implementation in plan.tasks:
+        if implementation.assigned_agent != IMPLEMENTATION_AGENT:
+            continue
+        for agent, label in gates.items():
+            gate_tasks = [
+                task
+                for task in plan.tasks
+                if task.assigned_agent == agent
+                and implementation.key in task.depends_on
+            ]
+            if len(gate_tasks) != 1:
+                errors.append(
+                    f"task {implementation.key!r} ({IMPLEMENTATION_AGENT}) needs "
+                    f"exactly one {agent} task depending on it for the mandatory "
+                    f"{label} gate (found {len(gate_tasks)})"
+                )
+    for gate in plan.tasks:
+        if gate.assigned_agent not in gates:
+            continue
+        implementations = [
+            task
+            for task in plan.tasks
+            if task.assigned_agent == IMPLEMENTATION_AGENT
+            and task.key in gate.depends_on
+        ]
+        if len(implementations) != 1:
+            errors.append(
+                f"task {gate.key!r} ({gate.assigned_agent}) must depend on exactly "
+                f"one {IMPLEMENTATION_AGENT} task it gates (found "
+                f"{len(implementations)})"
+            )
+    return errors
+
 
 
 def _find_cycle(plan: TaskPlan) -> list[str] | None:

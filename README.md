@@ -2,7 +2,7 @@
 
 Enterprise-grade multi-agent AI platform where specialized AI agents (project manager, research analyst, software engineer, data analyst, QA engineer, code reviewer) collaborate under a central orchestrator, with human approval gates at risky steps.
 
-**Status: Phase 0 (foundations).** Architecture lives in [`docs/`](docs/) — read [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) first. Current phase: scaffolding only; no AI agents yet (see [`docs/ROADMAP.md`](docs/ROADMAP.md)).
+**Status: Phases 0–3 implemented.** A goal becomes a validated PM plan, executes across Research Analyst and sandboxed Software Engineer tasks, passes mandatory Code Reviewer + QA gates (with a bounded revise loop), and completes behind human approval. Architecture lives in [`docs/`](docs/) — read [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) first; phase status is in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ## Stack
 
@@ -57,7 +57,7 @@ Environment: copy `.env.example` to `backend/.env` (backend) and/or `.env` (comp
 
 ## Repository layout
 
-See [`docs/REPO_STRUCTURE.md`](docs/REPO_STRUCTURE.md) for the full structure and boundary rules. Short version: `backend/app` (FastAPI modular monolith + `agents/` packages, empty until Phase 1), `frontend/src` (React shell), `infra/docker` (compose + Dockerfiles), `docs/` (architecture).
+See [`docs/REPO_STRUCTURE.md`](docs/REPO_STRUCTURE.md) for the full structure and boundary rules. Short version: `backend/app` (FastAPI modular monolith, agents, integrations, MCP servers), `frontend/src` (React shell), `infra/docker` (compose + Dockerfiles), `docs/` (architecture).
 
 ## Commands
 
@@ -66,6 +66,7 @@ See [`docs/REPO_STRUCTURE.md`](docs/REPO_STRUCTURE.md) for the full structure an
 | Lint backend | `uv run ruff check .` (`backend/`) |
 | Typecheck backend | `uv run mypy app` (`backend/`) |
 | Unit tests | `uv run pytest tests/unit -q` (`backend/`) |
+| Golden-task evals | `uv run pytest tests/evals -q` (`backend/`, needs real LLM credentials; sandboxed cases also need Docker) |
 | Integration tests | `uv run pytest tests/integration -q -m integration` (`backend/`, needs Docker) |
 | New migration | `uv run alembic revision --autogenerate -m "..."` (`backend/`) |
 | Lint frontend | `npm run lint` (`frontend/`) |

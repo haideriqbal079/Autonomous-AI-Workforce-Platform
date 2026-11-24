@@ -57,7 +57,13 @@ def test_init_agents_builds_agents_with_valid_config() -> None:
     llm_gateway.get_llm_gateway.cache_clear()
     try:
         reg = registry_module.init_agents()
-        assert reg.names() == ["project_manager", "research_analyst"]
+        assert reg.names() == [
+            "code_reviewer",
+            "project_manager",
+            "qa_engineer",
+            "research_analyst",
+            "software_engineer",
+        ]
     finally:
         settings.groq_api_key = original
         registry_module._registry = None
