@@ -19,8 +19,10 @@ from app.agents.project_manager.schemas import TaskPlan
 from app.agents.shared.errors import AgentOutputError
 from app.agents.shared.validation import validate_task_plan
 from app.core.logging import log_extra
+from app.core.permissions import Principal, can_access_owned
 from app.db.models import APPROVAL_STATUSES
 from app.db.repositories.orchestration import OrchestrationRepository
+from app.db.repositories.projects import ProjectRepository
 from app.db.session import get_session_factory
 from app.integrations.events import EVENT_APPROVAL_DECIDED, publish_event
 from app.integrations.queue import get_queue
@@ -45,17 +47,29 @@ class WorkflowNotWaitingError(Exception):
 
 
 class ApprovalService:
-    async def list_approvals(self, status: str | None = None) -> list[Any]:
+    async def list_approvals(
+        self, status: str | None = None, *, principal: Principal | None = None
+    ) -> list[Any]:
         if status is not None and status not in APPROVAL_STATUSES:
             raise ValueError(f"invalid status filter {status!r}")
+        owner_id = None
+        if principal is not None and not principal.sees_whole_workspace:
+            owner_id = principal.id
         async with get_session_factory()() as session:
-            return await OrchestrationRepository(session).list_approvals(status)
+            return await OrchestrationRepository(session).list_approvals(
+                status, owner_id=owner_id
+            )
 
     async def decide(
-        self, approval_id: UUID, data: ApprovalDecisionRequest
+        self,
+        approval_id: UUID,
+        data: ApprovalDecisionRequest,
+        *,
+        principal: Principal | None = None,
     ) -> ApprovalDecisionResponse:
         factory = get_session_factory()
         plan_revision: int | None = None
+        actor = "user" if principal is None else f"user:{principal.id}"
         async with factory() as session:
             repo = OrchestrationRepository(session)
             approval = await repo.get_approval(approval_id)
@@ -68,6 +82,13 @@ class ApprovalService:
             workflow = await repo.get_workflow(approval.workflow_id)
             if workflow is None:
                 raise WorkflowNotFoundError(f"workflow {approval.workflow_id} not found")
+            # Defense in depth: even a caller holding approvals:decide must be
+            # able to see the underlying workflow (developers are own-scope).
+            project = await ProjectRepository(session).get(workflow.project_id)
+            if principal is not None and not can_access_owned(
+                principal, project.owner_id if project else None
+            ):
+                raise ApprovalNotFoundError(f"approval {approval_id} not found")
             if workflow.status != "waiting_approval":
                 raise WorkflowNotWaitingError(
                     f"workflow {workflow.id} is {workflow.status}, not waiting for approval"
@@ -81,10 +102,15 @@ class ApprovalService:
                     )
                 plan = self._validate_edited_plan(data.edited_plan)
 
-            await repo.decide_approval(approval_id, status=data.decision, reason=data.reason)
+            await repo.decide_approval(
+                approval_id,
+                status=data.decision,
+                reason=data.reason,
+                decided_by=principal.id if principal is not None else None,
+            )
             audit = await repo.append_audit(
                 workflow.id,
-                "user",
+                actor,
                 EVENT_APPROVAL_DECIDED,
                 {
                     "approval_id": str(approval_id),

@@ -6,7 +6,11 @@
  * terminal event (e.g. API restart mid-run).
  */
 import { useEffect, useRef, useState } from "react";
-import { workflowEventsUrl, type WorkflowEventMessage } from "../../api/client";
+import {
+  AUTH_UNAUTHORIZED_EVENT,
+  workflowEventsUrl,
+  type WorkflowEventMessage,
+} from "../../api/client";
 
 const TERMINAL_EVENTS = new Set(["research_completed", "research_failed"]);
 const MAX_RECONNECTS = 5;
@@ -49,8 +53,19 @@ export function useWorkflowEvents(workflowId: string): StreamState {
         const terminal = TERMINAL_EVENTS.has(event.event_type);
         setState((s) => ({ events: [...s.events, event], status: "open", terminal }));
       };
-      socket.onclose = () => {
+      socket.onclose = (event) => {
         if (disposed) return;
+        // 4401: authentication failed/expired. 4404: workflow not found or not
+        // visible to this user. Neither is recoverable by reconnecting.
+        if (event.code === 4401) {
+          window.dispatchEvent(new Event(AUTH_UNAUTHORIZED_EVENT));
+          setState((s) => ({ ...s, status: "closed" }));
+          return;
+        }
+        if (event.code === 4404) {
+          setState((s) => ({ ...s, status: "closed" }));
+          return;
+        }
         setState((s) => {
           if (s.terminal) return { ...s, status: "closed" };
           if (retries < MAX_RECONNECTS) {

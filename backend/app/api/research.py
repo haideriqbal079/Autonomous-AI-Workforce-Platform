@@ -1,9 +1,11 @@
 """Research endpoints. Thin controllers: delegate to ResearchService."""
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.agents.shared.errors import AgentError
 from app.agents.shared.registry import UnknownAgentError
+from app.api.deps import PrincipalDep, require_permission
+from app.core.permissions import Permission
 from app.integrations.llm_gateway import (
     LLMAuthError,
     LLMBadRequestError,
@@ -21,15 +23,19 @@ from app.services.research import ProjectNotFoundError, ResearchService
 router = APIRouter(prefix="/api/research", tags=["research"])
 
 
-@router.post("", response_model=ResearchResult)
-async def run_research(data: ResearchRequest) -> ResearchResult:
+@router.post(
+    "",
+    response_model=ResearchResult,
+    dependencies=[Depends(require_permission(Permission.RESEARCH_RUN))],
+)
+async def run_research(data: ResearchRequest, principal: PrincipalDep) -> ResearchResult:
     """Submit a research task and block until the report is ready.
 
     Synchronous in this Phase 1 slice; moves to the arq worker with the
     workflow lifecycle (ROADMAP Phase 1).
     """
     try:
-        return await ResearchService().run_research(data)
+        return await ResearchService().run_research(data, principal=principal)
     except ProjectNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except UnknownAgentError:

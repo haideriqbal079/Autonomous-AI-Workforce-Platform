@@ -4,9 +4,9 @@ Agent systems fail in two distinct ways — *code bugs* and *agent quality regre
 
 ## 1. Deterministic layers (fast, run on every commit)
 
-- **Unit** (`backend/tests/unit/`, pytest + pytest-asyncio): DAG scheduler, planner output validation, budget policy, allowlist enforcement, approval state machine, repositories. The **LLM and MCP are always faked** here (`FakeLlm` returning canned structured outputs, in-memory tool registry).
+- **Unit** (`backend/tests/unit/`, pytest + pytest-asyncio): DAG scheduler, planner output validation, budget policy, allowlist enforcement, approval state machine, repositories, authentication primitives (scrypt/JWT), the RBAC matrix, and ownership checks. The **LLM and MCP are always faked** here (`FakeLlm` returning canned structured outputs, in-memory tool registry).
 - **Graph tests**: run LangGraph supervisor and agent subgraphs with `FakeLlm` to verify routing, retries, replan-on-failure, interrupt/resume behavior, and parallel execution of independent tasks. These tests are the safety net for orchestration logic and must not call real models.
-- **Integration** (`backend/tests/integration/`, testcontainers): real Postgres (repositories, Alembic migrations up/down, LangGraph checkpoint round-trip) and real Redis (arq job lifecycle, event pub/sub). Docker sandbox tests run one pinned harmless workload to verify caps and output capture.
+- **Integration** (`backend/tests/integration/`, testcontainers): real Postgres (repositories, Alembic migrations up/down, LangGraph checkpoint round-trip) and real Redis (arq job lifecycle, event pub/sub). Auth tests prove anonymous access is rejected, permissions/ownership are enforced server-side, deactivation/role changes apply to issued tokens, and security events reach the audit trail. Docker sandbox tests run one pinned harmless workload to verify caps and output capture.
 - **Frontend**: vitest unit tests for stores/hooks; Playwright smoke: create project → start workflow → watch progress → approve → complete (against a backend with faked LLM responses).
 - **API contract**: FastAPI OpenAPI schema snapshot; frontend typed client is generated from it — a breaking change fails CI.
 

@@ -89,7 +89,7 @@ class ResearchRunRepository:
         task.status = status
 
     async def append_audit(
-        self, workflow_id: UUID, actor: str, event_type: str, payload: dict[str, Any]
+        self, workflow_id: UUID | None, actor: str, event_type: str, payload: dict[str, Any]
     ) -> AuditLog:
         audit = AuditLog(
             workflow_id=workflow_id, actor=actor, event_type=event_type, payload=payload

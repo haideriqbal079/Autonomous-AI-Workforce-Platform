@@ -14,8 +14,8 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-async def migrated_client(integration_client: AsyncClient) -> AsyncClient:
-    return integration_client
+async def migrated_client(integration_admin_client: AsyncClient) -> AsyncClient:
+    return integration_admin_client
 
 
 async def test_migrations_create_all_documented_tables(migrated_client: AsyncClient) -> None:
@@ -63,8 +63,10 @@ async def test_project_create_and_list_roundtrip(migrated_client: AsyncClient) -
     listed = await migrated_client.get("/api/projects")
     assert listed.status_code == 200
     items = listed.json()
-    assert items["total"] == 1
-    assert items["items"][0]["id"] == project_id
+    # Data persists across integration tests in the shared container; assert on
+    # the created row rather than a global count.
+    assert any(item["id"] == project_id for item in items["items"])
+    assert items["total"] >= 1
 
 
 async def test_project_validation_rejects_empty_name(migrated_client: AsyncClient) -> None:

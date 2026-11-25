@@ -38,14 +38,24 @@ def test_init_agents_survives_missing_api_key(no_gateway_config) -> None:
 
 
 async def test_research_endpoint_returns_503_without_gateway(
+    authenticated_client: AsyncClient, no_gateway_config
+) -> None:
+    resp = await authenticated_client.post(
+        "/api/research",
+        json={"project_id": "00000000-0000-0000-0000-000000000001", "question": "what is this?"},
+    )
+    assert resp.status_code == 503
+    assert "not configured" in resp.json()["detail"]
+
+
+async def test_research_endpoint_requires_authentication(
     client: AsyncClient, no_gateway_config
 ) -> None:
     resp = await client.post(
         "/api/research",
         json={"project_id": "00000000-0000-0000-0000-000000000001", "question": "what is this?"},
     )
-    assert resp.status_code == 503
-    assert "not configured" in resp.json()["detail"]
+    assert resp.status_code == 401
 
 
 def test_init_agents_builds_agents_with_valid_config() -> None:

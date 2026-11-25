@@ -76,9 +76,11 @@ const TASK_STATUS_COLORS: Record<string, string> = {
 export default function WorkflowDetailView({
   workflowId,
   onBack,
+  canResume = true,
 }: {
   workflowId: string;
   onBack: () => void;
+  canResume?: boolean;
 }) {
   const [detail, setDetail] = useState<WorkflowDetailResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -183,7 +185,7 @@ export default function WorkflowDetailView({
             </section>
           )}
 
-          {resumable && (
+          {resumable && canResume && (
             <p>
               <button type="button" onClick={() => void resume()} disabled={resuming}>
                 {resuming ? "Resuming…" : "Resume run"}

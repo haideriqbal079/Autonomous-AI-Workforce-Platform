@@ -22,6 +22,7 @@ from app.db.models import (
     Artifact,
     AuditLog,
     LlmCall,
+    Project,
     Task,
     TaskArtifact,
     Workflow,
@@ -455,10 +456,17 @@ class OrchestrationRepository:
         approval: Approval | None = await self._session.get(Approval, approval_id)
         return approval
 
-    async def list_approvals(self, status: str | None = None) -> list[Approval]:
+    async def list_approvals(
+        self, status: str | None = None, *, owner_id: UUID | None = None
+    ) -> list[Approval]:
         query = select(Approval).order_by(Approval.requested_at.desc())
         if status:
             query = query.where(Approval.status == status)
+        if owner_id is not None:
+            # Developer scope: approvals whose workflow belongs to their project.
+            query = query.join(Workflow, Approval.workflow_id == Workflow.id).join(
+                Project, Workflow.project_id == Project.id
+            ).where(Project.owner_id == owner_id)
         return list((await self._session.execute(query)).scalars())
 
     async def latest_decided_approval(self, workflow_id: UUID) -> Approval | None:
@@ -475,7 +483,12 @@ class OrchestrationRepository:
         return approval
 
     async def decide_approval(
-        self, approval_id: UUID, *, status: str, reason: str | None
+        self,
+        approval_id: UUID,
+        *,
+        status: str,
+        reason: str | None,
+        decided_by: UUID | None = None,
     ) -> Approval:
         approval = await self.get_approval(approval_id)
         if approval is None:
@@ -483,6 +496,7 @@ class OrchestrationRepository:
         approval.status = status
         approval.decided_at = datetime.now(UTC)
         approval.reason = reason
+        approval.decided_by = decided_by
         return approval
 
     # -- workflow outcomes ----------------------------------------------------

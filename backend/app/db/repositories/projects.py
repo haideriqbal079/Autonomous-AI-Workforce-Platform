@@ -12,11 +12,22 @@ class ProjectRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def list(self, limit: int = 100, offset: int = 0) -> tuple[list[Project], int]:
-        stmt = select(Project).order_by(Project.created_at.desc()).limit(limit).offset(offset)
+    async def list(
+        self, limit: int = 100, offset: int = 0, *, owner_id: UUID | None = None
+    ) -> tuple[list[Project], int]:
+        conditions = [] if owner_id is None else [Project.owner_id == owner_id]
+        stmt = (
+            select(Project)
+            .where(*conditions)
+            .order_by(Project.created_at.desc())
+            .limit(limit)
+            .offset(offset)
+        )
         projects = list((await self._session.execute(stmt)).scalars().all())
         total = (
-            await self._session.execute(select(func.count()).select_from(Project))
+            await self._session.execute(
+                select(func.count()).select_from(Project).where(*conditions)
+            )
         ).scalar_one()
         return projects, total
 

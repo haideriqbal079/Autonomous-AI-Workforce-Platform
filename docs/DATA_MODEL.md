@@ -21,7 +21,7 @@ projects 1──n artifacts (task_artifacts references artifacts)
 
 | Table | Purpose | Key columns / relationships |
 |---|---|---|
-| `users` | Human identities | `email` (unique), `role` (`admin/manager/viewer`), `hashed_password` or OIDC subject |
+| `users` | Human identities | `email` (unique), `role` (`admin/manager/developer/viewer`), `hashed_password` (scrypt) or OIDC subject, `is_active` (revocation switch checked on every request), `last_login_at` |
 | `projects` | Top-level container | `name`, `owner_id → users` |
 | `workflows` | One goal → one workflow run | `project_id → projects`, `goal`, `status` (`planning/running/waiting_approval/completed/failed/cancelled`), `plan_artifact_id → artifacts`, `budget{max_tokens, max_cost_usd}`, `spent{...}` |
 | `tasks` | Node of the PM's task DAG | `workflow_id → workflows`, `title`, `description`, `acceptance_criteria`, `assigned_agent` (enum of the 6 specialists), `status` (`pending/ready/running/review/failed/done`), `depends_on uuid[]`, `attempt int`, `max_retries int` |

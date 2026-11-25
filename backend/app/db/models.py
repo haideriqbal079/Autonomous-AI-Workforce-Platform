@@ -10,6 +10,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    Boolean,
     DateTime,
     ForeignKey,
     Index,
@@ -26,7 +27,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin
 
-ROLES = ("admin", "manager", "viewer")
+ROLES = ("admin", "manager", "developer", "viewer")
 WORKFLOW_STATUSES = ("planning", "running", "waiting_approval", "completed", "failed", "cancelled")
 TASK_STATUSES = ("pending", "ready", "running", "review", "failed", "done")
 AGENT_NAMES = (
@@ -50,6 +51,12 @@ class User(Base, TimestampMixin):
     hashed_password: Mapped[str | None] = mapped_column(String(255))  # None while auth is JWT/OIDC
     role: Mapped[str] = mapped_column(String(20), default="viewer", nullable=False)
     oidc_subject: Mapped[str | None] = mapped_column(String(255), unique=True)
+    # Deactivation is the revocation switch: tokens are checked against the
+    # live row on every request, so an inactive user loses access immediately.
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False
+    )
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Project(Base, TimestampMixin):

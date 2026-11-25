@@ -10,8 +10,10 @@ import {
 
 export default function ProjectsView({
   onWorkflowCreated,
+  canWrite = true,
 }: {
   onWorkflowCreated: (workflow: WorkflowCreatedResponse) => void;
+  canWrite?: boolean;
 }) {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [readiness, setReadiness] = useState<ReadinessResponse | null>(null);
@@ -80,27 +82,36 @@ export default function ProjectsView({
 
       {error && <p style={{ color: "crimson" }}>⚠ {error}</p>}
 
+      {!canWrite && (
+        <p style={{ color: "#666" }}>
+          Your role is read-only. Ask an administrator for developer or manager access to create
+          projects and run workflows.
+        </p>
+      )}
+
       <section>
         <h2>Projects</h2>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void createProject();
-          }}
-        >
-          <input
-            value={newProjectName}
-            onChange={(e) => setNewProjectName(e.target.value)}
-            placeholder="New project name"
-            aria-label="New project name"
-          />
-          <button type="submit" disabled={!newProjectName.trim()}>
-            Create
-          </button>
-          <button type="button" onClick={() => void refresh()} style={{ marginLeft: 8 }}>
-            Refresh
-          </button>
-        </form>
+        {canWrite && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void createProject();
+            }}
+          >
+            <input
+              value={newProjectName}
+              onChange={(e) => setNewProjectName(e.target.value)}
+              placeholder="New project name"
+              aria-label="New project name"
+            />
+            <button type="submit" disabled={!newProjectName.trim()}>
+              Create
+            </button>
+            <button type="button" onClick={() => void refresh()} style={{ marginLeft: 8 }}>
+              Refresh
+            </button>
+          </form>
+        )}
         {projects === null ? (
           <p>Loading projects…</p>
         ) : projects.total === 0 ? (
@@ -127,7 +138,9 @@ export default function ProjectsView({
 
       <section>
         <h2>Start a research workflow</h2>
-        {!selectedProject ? (
+        {!canWrite ? (
+          <p>Read-only role: workflow creation is disabled.</p>
+        ) : !selectedProject ? (
           <p>Select a project above first.</p>
         ) : (
           <form

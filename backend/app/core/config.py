@@ -7,7 +7,7 @@ hardcoded; see the root ``.env.example`` for the full list.
 from functools import lru_cache
 from typing import Any
 
-from pydantic import field_validator
+from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -97,6 +97,24 @@ class Settings(BaseSettings):
     # Filesystem server scope: reads/writes are rejected outside this root.
     mcp_filesystem_root: str = "data/workspace"
 
+    # --- Authentication & RBAC (Phase 4) ------------------------------------
+    # Auth is required on every endpoint in every environment (no bypass flag).
+    # Without a configured JWT_SECRET, development uses an ephemeral per-process
+    # secret; production refuses to start without one (see core/security.py).
+    jwt_secret: SecretStr | None = None
+    jwt_issuer: str = "ai-workforce-platform"
+    access_token_ttl_minutes: int = 480
+    password_min_length: int = 10
+    # Optional first-admin bootstrap: when both are set, the API creates the
+    # admin at startup if (and only if) the account does not exist yet. Prefer
+    # the CLI (``python -m app.cli create-user --role admin``) in production.
+    bootstrap_admin_email: str | None = None
+    bootstrap_admin_password: SecretStr | None = None
+    # Login throttling, Redis-backed with graceful degradation (a cache
+    # outage must not lock everyone out). Keyed by email+client.
+    login_max_attempts: int = 10
+    login_window_seconds: int = 300
+
     @field_validator("log_level", mode="after")
     @classmethod
     def _upper_log_level(cls, value: str) -> str:
@@ -114,6 +132,50 @@ class Settings(BaseSettings):
         if policy not in ("auto", "approval_required"):
             raise ValueError("sandbox_exec_policy must be 'auto' or 'approval_required'")
         return policy
+
+    @field_validator(
+        "jwt_secret",
+        "bootstrap_admin_email",
+        "bootstrap_admin_password",
+        mode="before",
+    )
+    @classmethod
+    def _blank_optional_auth_setting(cls, value: Any) -> Any:
+        """Treat an empty env var as unset (compose passes ``${VAR:-}``)."""
+        if isinstance(value, SecretStr):
+            value = value.get_secret_value()
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("jwt_secret")
+    @classmethod
+    def _check_jwt_secret(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None and len(value.get_secret_value()) < 32:
+            raise ValueError("jwt_secret must be at least 32 characters")
+        return value
+
+    @model_validator(mode="after")
+    def _check_auth_posture(self) -> "Settings":
+        """Refuse insecure production authentication configuration at startup."""
+        if self.is_production:
+            if self.jwt_secret is None:
+                raise ValueError("jwt_secret must be set in production")
+        if self.bootstrap_admin_password is not None:
+            if self.bootstrap_admin_email is None:
+                raise ValueError(
+                    "bootstrap_admin_email is required when bootstrap_admin_password is set"
+                )
+            bootstrap_password = self.bootstrap_admin_password.get_secret_value()
+            if len(bootstrap_password) < self.password_min_length:
+                raise ValueError(
+                    "bootstrap_admin_password must be at least password_min_length characters"
+                )
+            if bootstrap_password.strip() != bootstrap_password:
+                raise ValueError(
+                    "bootstrap_admin_password must not start or end with whitespace"
+                )
+        return self
 
     @property
     def is_production(self) -> bool:

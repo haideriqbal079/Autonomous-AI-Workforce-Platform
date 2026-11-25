@@ -14,10 +14,12 @@ import logging
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, status
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect, status
 from redis.asyncio import Redis
 
+from app.api.deps import PrincipalDep, authenticate_websocket, require_permission
 from app.core.logging import log_extra
+from app.core.permissions import Permission
 from app.integrations.events import TERMINAL_EVENTS, event_channel
 from app.integrations.queue import QueueNotAvailableError
 from app.integrations.redis import get_redis
@@ -40,12 +42,19 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/workflows", tags=["workflows"])
 
 
-@router.post("", response_model=WorkflowCreatedResponse, status_code=status.HTTP_201_CREATED)
-async def create_workflow(data: WorkflowCreateRequest) -> WorkflowCreatedResponse:
+@router.post(
+    "",
+    response_model=WorkflowCreatedResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_permission(Permission.WORKFLOWS_CREATE))],
+)
+async def create_workflow(
+    data: WorkflowCreateRequest, principal: PrincipalDep
+) -> WorkflowCreatedResponse:
     """Create a research workflow and enqueue it for the worker (202-style:
     returns immediately; progress arrives on the events WebSocket)."""
     try:
-        return await WorkflowService().create_workflow(data)
+        return await WorkflowService().create_workflow(data, principal=principal)
     except ProjectNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except QueueNotAvailableError:
@@ -55,10 +64,16 @@ async def create_workflow(data: WorkflowCreateRequest) -> WorkflowCreatedRespons
         ) from None
 
 
-@router.get("/{workflow_id}", response_model=WorkflowDetailResponse)
-async def get_workflow(workflow_id: UUID) -> WorkflowDetailResponse:
+@router.get(
+    "/{workflow_id}",
+    response_model=WorkflowDetailResponse,
+    dependencies=[Depends(require_permission(Permission.WORKFLOWS_READ))],
+)
+async def get_workflow(
+    workflow_id: UUID, principal: PrincipalDep
+) -> WorkflowDetailResponse:
     try:
-        return await WorkflowService().get_workflow(workflow_id)
+        return await WorkflowService().get_workflow(workflow_id, principal=principal)
     except WorkflowNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
@@ -66,9 +81,10 @@ async def get_workflow(workflow_id: UUID) -> WorkflowDetailResponse:
 @router.get(
     "/{workflow_id}/artifacts/{artifact_id}/diff",
     response_model=ArtifactDiffResponse,
+    dependencies=[Depends(require_permission(Permission.WORKFLOWS_READ))],
 )
 async def get_artifact_diff(
-    workflow_id: UUID, artifact_id: UUID
+    workflow_id: UUID, artifact_id: UUID, principal: PrincipalDep
 ) -> ArtifactDiffResponse:
     """Diff an artifact against the previous attempt of the same file.
 
@@ -77,6 +93,10 @@ async def get_artifact_diff(
     """
     from app.db.session import get_session_factory
 
+    try:
+        await WorkflowService().assert_workflow_access(workflow_id, principal=principal)
+    except WorkflowNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     async with get_session_factory()() as session:
         result = await build_artifact_diff(session, workflow_id, artifact_id)
     if result is None:
@@ -87,10 +107,16 @@ async def get_artifact_diff(
     return result
 
 
-@router.post("/{workflow_id}/resume", response_model=WorkflowDetailResponse)
-async def resume_workflow(workflow_id: UUID) -> WorkflowDetailResponse:
+@router.post(
+    "/{workflow_id}/resume",
+    response_model=WorkflowDetailResponse,
+    dependencies=[Depends(require_permission(Permission.WORKFLOWS_RESUME))],
+)
+async def resume_workflow(
+    workflow_id: UUID, principal: PrincipalDep
+) -> WorkflowDetailResponse:
     try:
-        return await WorkflowService().resume_workflow(workflow_id)
+        return await WorkflowService().resume_workflow(workflow_id, principal=principal)
     except WorkflowNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except WorkflowNotResumableError as exc:
@@ -106,8 +132,12 @@ async def resume_workflow(workflow_id: UUID) -> WorkflowDetailResponse:
 async def workflow_events(websocket: WebSocket, workflow_id: UUID) -> None:
     """Live workflow event stream: audit replay + Redis pub/sub, deduped."""
     await websocket.accept()
+    principal = await authenticate_websocket(websocket)
+    if principal is None:
+        await websocket.close(code=4401, reason="authentication required")
+        return
     try:
-        await WorkflowService().get_workflow(workflow_id)  # 404 guard
+        await WorkflowService().assert_workflow_access(workflow_id, principal=principal)
     except WorkflowNotFoundError:
         await websocket.close(code=4404, reason="workflow not found")
         return

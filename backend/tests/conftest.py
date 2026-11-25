@@ -11,13 +11,16 @@ from __future__ import annotations
 import asyncio
 import sys
 from collections.abc import AsyncIterator
+from uuid import UUID
 
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
+from app.api.deps import get_current_principal
 from app.core.config import get_settings
-from app.db.session import dispose_engine, init_engine
+from app.core.permissions import Principal
+from app.db.session import dispose_engine, get_session_factory, init_engine
 from app.integrations.redis import close_redis, init_redis
 from app.main import create_app
 
@@ -55,6 +58,48 @@ async def client() -> AsyncIterator[AsyncClient]:
     init_engine()
     init_redis()
     app = create_app()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        yield ac
+    await close_redis()
+    await dispose_engine()
+
+
+# --------------------------------------------------------------------------
+# Authenticated unit client (no database): the principal dependency is
+# overridden, so route/permission wiring is exercised without a user table.
+# Integration tests below authenticate for real through /api/auth/login.
+# --------------------------------------------------------------------------
+
+TEST_ADMIN = Principal(
+    id=UUID("00000000-0000-0000-0000-0000000000a1"),
+    email="admin@test.local",
+    role="admin",
+)
+TEST_DEVELOPER = Principal(
+    id=UUID("00000000-0000-0000-0000-0000000000d1"),
+    email="developer@test.local",
+    role="developer",
+)
+TEST_VIEWER = Principal(
+    id=UUID("00000000-0000-0000-0000-0000000000e1"),
+    email="viewer@test.local",
+    role="viewer",
+)
+
+
+def app_as(principal: Principal):  # type: ignore[no-untyped-def]
+    """Create the app with the auth dependency pinned to ``principal``."""
+    app = create_app()
+    app.dependency_overrides[get_current_principal] = lambda: principal
+    return app
+
+
+@pytest_asyncio.fixture
+async def authenticated_client() -> AsyncIterator[AsyncClient]:
+    """Admin-authenticated client with no database behind it."""
+    init_engine()
+    init_redis()
+    app = app_as(TEST_ADMIN)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         yield ac
     await close_redis()
@@ -122,3 +167,32 @@ async def integration_client(
     app = create_app()
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         yield ac
+
+
+INTEGRATION_ADMIN_EMAIL = "admin@integration.test"
+INTEGRATION_ADMIN_PASSWORD = "integration-admin-password"
+
+
+@pytest_asyncio.fixture
+async def integration_admin_client(integration_client: AsyncClient) -> AsyncClient:
+    """A real authenticated admin: insert the row, then log in for a token."""
+    from app.core.security import hash_password
+    from app.db.repositories.users import UserRepository
+
+    async with get_session_factory()() as session:
+        repo = UserRepository(session)
+        if await repo.get_by_email(INTEGRATION_ADMIN_EMAIL) is None:
+            await repo.create(
+                email=INTEGRATION_ADMIN_EMAIL,
+                hashed_password=hash_password(INTEGRATION_ADMIN_PASSWORD),
+                role="admin",
+            )
+            await session.commit()
+    response = await integration_client.post(
+        "/api/auth/login",
+        json={"email": INTEGRATION_ADMIN_EMAIL, "password": INTEGRATION_ADMIN_PASSWORD},
+    )
+    assert response.status_code == 200, response.text
+    token = response.json()["access_token"]
+    integration_client.headers["Authorization"] = f"Bearer {token}"
+    return integration_client

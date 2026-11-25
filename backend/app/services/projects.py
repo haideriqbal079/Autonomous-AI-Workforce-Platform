@@ -7,14 +7,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.logging import log_extra
+from app.core.permissions import Principal
 from app.db.models import User
 from app.db.repositories.projects import ProjectRepository
 from app.db.session import get_session_factory
 from app.schemas.project import ProjectCreate, ProjectList, ProjectRead
 
 logger = logging.getLogger(__name__)
-# Phase 0: no auth yet (JWT lands in Phase 1). Rows get a dedicated sentinel
-# owner so the FK is honest; see ROADMAP.md change note.
+# In-process callers without a request principal (worker/tests) still need an
+# honest FK owner. The API always passes the authenticated user's id instead.
 SYSTEM_OWNER_EMAIL = "system@workforce.local"
 
 
@@ -30,20 +31,39 @@ async def _ensure_owner_id(session: AsyncSession) -> UUID:
 
 
 class ProjectService:
-    async def list_projects(self, limit: int = 100, offset: int = 0) -> ProjectList:
+    async def list_projects(
+        self,
+        limit: int = 100,
+        offset: int = 0,
+        *,
+        principal: Principal | None = None,
+    ) -> ProjectList:
+        # Developers see only the projects they own; admin/manager/viewer see
+        # the whole workspace (read-only for viewers).
+        owner_id = None
+        if principal is not None and not principal.sees_whole_workspace:
+            owner_id = principal.id
         async with get_session_factory()() as session:
-            projects, total = await ProjectRepository(session).list(limit=limit, offset=offset)
+            projects, total = await ProjectRepository(session).list(
+                limit=limit, offset=offset, owner_id=owner_id
+            )
             return ProjectList(items=[ProjectRead.model_validate(p) for p in projects], total=total)
 
-    async def create_project(self, data: ProjectCreate) -> ProjectRead:
+    async def create_project(
+        self, data: ProjectCreate, *, principal: Principal | None = None
+    ) -> ProjectRead:
         async with get_session_factory()() as session:
-            owner_id = await _ensure_owner_id(session)
+            owner_id = principal.id if principal is not None else await _ensure_owner_id(session)
             project = await ProjectRepository(session).create(
                 name=data.name, description=data.description, owner_id=owner_id
             )
             await session.commit()
             logger.info(
                 "project created",
-                extra=log_extra(project_id=str(project.id), name=data.name),
+                extra=log_extra(
+                    project_id=str(project.id),
+                    name=data.name,
+                    owner_id=str(owner_id),
+                ),
             )
             return ProjectRead.model_validate(project)

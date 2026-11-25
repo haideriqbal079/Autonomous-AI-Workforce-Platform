@@ -18,12 +18,14 @@ from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError
 
 from app import __version__
 from app.agents.shared.registry import close_agents, init_agents
-from app.api import approvals, health, projects, research, workflows
+from app.api import approvals, auth, health, projects, research, workflows
 from app.core.config import get_settings
 from app.core.logging import correlation_id_var, log_extra, setup_logging
+from app.core.security import get_jwt_secret
 from app.db.session import dispose_engine, init_engine
 from app.integrations.queue import close_queue, init_queue
 from app.integrations.redis import close_redis, init_redis
+from app.services.auth import AuthService
 
 logger = logging.getLogger(__name__)
 
@@ -32,10 +34,22 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     setup_logging()
     settings = get_settings()
+    # Fail fast on an insecure production auth configuration (ephemeral dev
+    # secret is allowed only outside production).
+    get_jwt_secret(settings)
     init_engine()
     init_redis()
     init_agents()
     await init_queue()
+    try:
+        await AuthService().bootstrap_admin()
+    except (SQLAlchemyError, OSError) as exc:
+        # Startup must survive a temporarily unavailable database (readiness
+        # reports it); the bootstrap is retried on the next start.
+        logger.error(
+            "bootstrap admin skipped: database unavailable",
+            extra=log_extra(error=exc.__class__.__name__),
+        )
     logger.info(
         "startup complete",
         extra=log_extra(environment=settings.environment, version=__version__),
@@ -103,6 +117,7 @@ def create_app() -> FastAPI:
         return response
 
     app.include_router(health.router)
+    app.include_router(auth.router)
     app.include_router(projects.router)
     app.include_router(research.router)
     app.include_router(workflows.router)

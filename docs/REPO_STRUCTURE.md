@@ -6,6 +6,7 @@ Monorepo with three top-level apps (`backend`, `frontend`) plus infra and docs. 
 backend/
   app/
     main.py                  # FastAPI factory, lifespan (db, redis, gateway init)
+    cli.py                   # operational CLI: create users, roles, activation, password reset
     core/                    # config (pydantic-settings), security (JWT, RBAC), logging
     api/                     # routers only: thin controllers
       projects.py workflows.py tasks.py approvals.py agents.py ws.py auth.py
@@ -13,7 +14,7 @@ backend/
     db/
       models.py              # SQLAlchemy ORM models
       repositories/          # all DB queries live here; routers/services never write raw SQL
-    services/                # domain logic: workflow, approvals, artifacts/diff, tool audit
+    services/                # domain logic: workflows, approvals, auth/users, security audit, artifacts/diff, tool audit
     mcp_servers/             # in-repo stdio MCP servers (web_search, filesystem)
     agents/
       shared/                # the ONLY cross-agent code: base agent, llm gateway, tool registry,
@@ -42,7 +43,7 @@ backend/
 frontend/
   src/
     api/                     # typed client generated from OpenAPI spec
-    features/                # vertical slices: projects/, workflows/, tasks/, approvals/
+    features/                # vertical slices: auth/, projects/, workflows/, tasks/, approvals/, users/
     components/              # shared presentational components only
     hooks/  stores/  routes/
   package.json               # pnpm; vite; vitest; eslint+prettier

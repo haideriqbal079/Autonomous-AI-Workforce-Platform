@@ -27,6 +27,7 @@ from app.agents.research_analyst.schemas import ResearchReport
 from app.agents.shared.errors import AgentError
 from app.agents.shared.tracking import LlmCallRecord, TrackingGateway
 from app.core.logging import log_extra
+from app.core.permissions import Principal, can_access_owned
 from app.db.models import AgentRun, Task, Workflow
 from app.db.repositories.projects import ProjectRepository
 from app.db.repositories.research import ResearchRunRepository
@@ -73,12 +74,14 @@ class ResearchService:
     def __init__(self, agent: ResearchAnalystAgent | None = None) -> None:
         self._agent = agent
 
-    async def run_research(self, data: ResearchRequest) -> ResearchResult:
+    async def run_research(
+        self, data: ResearchRequest, *, principal: Principal | None = None
+    ) -> ResearchResult:
         # Resolve the agent first: a missing/invalid gateway configuration is a
         # request-time error and must not create orphan DB run chains.
         base_agent = self._resolve_agent()
         factory = get_session_factory()
-        workflow, task, agent_run = await self._create_run_chain(factory, data)
+        workflow, task, agent_run = await self._create_run_chain(factory, data, principal)
         run_id = agent_run.id
         tracking = TrackingGateway(
             base_agent.gateway, DbLlmCallSink(run_id, factory, workflow_id=workflow.id)
@@ -140,11 +143,15 @@ class ResearchService:
         return agent
 
     async def _create_run_chain(
-        self, factory: async_sessionmaker[AsyncSession], data: ResearchRequest
+        self,
+        factory: async_sessionmaker[AsyncSession],
+        data: ResearchRequest,
+        principal: Principal | None = None,
     ) -> tuple[Workflow, Task, AgentRun]:
         async with factory() as session:
             project = await ProjectRepository(session).get(data.project_id)
-            if project is None:
+            # Missing and unauthorized are indistinguishable (no existence leak).
+            if project is None or not can_access_owned(principal, project.owner_id):
                 raise ProjectNotFoundError(f"project {data.project_id} not found")
             repo = ResearchRunRepository(session)
             workflow = await repo.create_workflow(project.id, data.question)

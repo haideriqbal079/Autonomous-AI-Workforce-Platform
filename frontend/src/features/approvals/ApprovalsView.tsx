@@ -16,7 +16,13 @@ const STATUS_COLORS: Record<string, string> = {
   rejected: "crimson",
 };
 
-export default function ApprovalsView({ onBack }: { onBack: () => void }) {
+export default function ApprovalsView({
+  onBack,
+  canDecide = true,
+}: {
+  onBack: () => void;
+  canDecide?: boolean;
+}) {
   const [list, setList] = useState<ApprovalListResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -98,22 +104,28 @@ export default function ApprovalsView({ onBack }: { onBack: () => void }) {
                         {approval.payload_ref}
                       </div>
                     )}
-                    <p>
-                      <button
-                        type="button"
-                        onClick={() => void decide(approval, "approved")}
-                        disabled={busyId === approval.id}
-                      >
-                        Approve
-                      </button>{" "}
-                      <button
-                        type="button"
-                        onClick={() => void decide(approval, "rejected")}
-                        disabled={busyId === approval.id}
-                      >
-                        Reject
-                      </button>
-                    </p>
+                    {canDecide ? (
+                      <p>
+                        <button
+                          type="button"
+                          onClick={() => void decide(approval, "approved")}
+                          disabled={busyId === approval.id}
+                        >
+                          Approve
+                        </button>{" "}
+                        <button
+                          type="button"
+                          onClick={() => void decide(approval, "rejected")}
+                          disabled={busyId === approval.id}
+                        >
+                          Reject
+                        </button>
+                      </p>
+                    ) : (
+                      <p style={{ color: "#666" }}>
+                        A manager or administrator must decide this approval.
+                      </p>
+                    )}
                   </li>
                 ))}
               </ul>

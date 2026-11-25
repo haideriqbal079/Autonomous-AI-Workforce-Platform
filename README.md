@@ -2,7 +2,7 @@
 
 Enterprise-grade multi-agent AI platform where specialized AI agents (project manager, research analyst, software engineer, data analyst, QA engineer, code reviewer) collaborate under a central orchestrator, with human approval gates at risky steps.
 
-**Status: Phases 0–3 implemented.** A goal becomes a validated PM plan, executes across Research Analyst and sandboxed Software Engineer tasks, passes mandatory Code Reviewer + QA gates (with a bounded revise loop), and completes behind human approval. Architecture lives in [`docs/`](docs/) — read [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) first; phase status is in [`docs/ROADMAP.md`](docs/ROADMAP.md).
+**Status: Phases 0–3 implemented; Phase 4 authentication/RBAC slice landed.** A goal becomes a validated PM plan, executes across Research Analyst and sandboxed Software Engineer tasks, passes mandatory Code Reviewer + QA gates (with a bounded revise loop), and completes behind human approval. Every endpoint now requires a signed JWT, with role-based access (`admin/manager/developer/viewer`) and ownership scoping. Architecture lives in [`docs/`](docs/) — read [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) first; phase status is in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ## Stack
 
@@ -14,6 +14,18 @@ FastAPI (async) · SQLAlchemy 2.0 + Alembic · PostgreSQL 16 · Redis 7 · arq w
 cp .env.example .env      # then edit: set POSTGRES_PASSWORD (required)
 docker compose -f infra/docker/docker-compose.yml up --build
 ```
+
+Create the first administrator before signing in (passwords are read from stdin, never
+argv), then log in at http://localhost:3000:
+
+```bash
+docker compose -f infra/docker/docker-compose.yml exec api \
+  python -m app.cli create-user --email you@example.com --role admin --password-stdin
+```
+
+For staging/production also set `JWT_SECRET` (≥32 chars) in `.env`; the API refuses to
+start in production without it. Development generates an ephemeral secret per process,
+so tokens become invalid on restart.
 
 | Service | URL |
 |---|---|
@@ -37,6 +49,7 @@ Prerequisites: Python 3.12 + [uv](https://docs.astral.sh/uv/), Node 22, and runn
 ```bash
 uv sync                        # create venv from uv.lock
 uv run alembic upgrade head    # apply migrations
+uv run python -m app.cli create-user --email you@example.com --role admin --password-stdin
 uv run uvicorn app.main:app --reload   # API on :8000
 ```
 
@@ -69,6 +82,7 @@ See [`docs/REPO_STRUCTURE.md`](docs/REPO_STRUCTURE.md) for the full structure an
 | Golden-task evals | `uv run pytest tests/evals -q` (`backend/`, needs real LLM credentials; sandboxed cases also need Docker) |
 | Integration tests | `uv run pytest tests/integration -q -m integration` (`backend/`, needs Docker) |
 | New migration | `uv run alembic revision --autogenerate -m "..."` (`backend/`) |
+| User admin CLI | `uv run python -m app.cli --help` (`backend/`) |
 | Lint frontend | `npm run lint` (`frontend/`) |
 | Build frontend | `npm run build` (`frontend/`) |
 

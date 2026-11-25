@@ -168,6 +168,83 @@ export interface WorkflowEventMessage {
   created_at: string;
 }
 
+// --- Authentication (mirrors app/schemas/auth.py) ---
+
+export interface CurrentUser {
+  id: string;
+  email: string;
+  role: string;
+  is_active: boolean;
+}
+
+export interface TokenResponse {
+  access_token: string;
+  token_type: string;
+  expires_in: number;
+  user: CurrentUser;
+}
+
+export interface UserRead {
+  id: string;
+  email: string;
+  role: string;
+  is_active: boolean;
+  created_at: string;
+  last_login_at: string | null;
+}
+
+export interface UserList {
+  items: UserRead[];
+  total: number;
+}
+
+export interface UserCreate {
+  email: string;
+  password: string;
+  role: string;
+}
+
+export interface UserUpdate {
+  role?: string;
+  is_active?: boolean;
+}
+
+/**
+ * Access-token storage. The token lives in localStorage so a reload keeps the
+ * session; it is never embedded in the build. A 401 clears it and notifies the
+ * app, which returns to the login screen.
+ */
+const TOKEN_KEY = "ai-workforce.auth.token";
+export const AUTH_UNAUTHORIZED_EVENT = "auth:unauthorized";
+
+function readStoredToken(): string | null {
+  try {
+    return window.localStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+let accessToken: string | null = readStoredToken();
+
+export function getAccessToken(): string | null {
+  return accessToken;
+}
+
+export function setAccessToken(token: string | null): void {
+  accessToken = token;
+  try {
+    if (token) window.localStorage.setItem(TOKEN_KEY, token);
+    else window.localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* storage disabled: the in-memory token still works for this tab */
+  }
+}
+
+export function clearAccessToken(): void {
+  setAccessToken(null);
+}
+
 class ApiError extends Error {
   constructor(
     public status: number,
@@ -179,11 +256,17 @@ class ApiError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
-    ...init,
-  });
+  const headers = new Headers(init?.headers);
+  if (init?.body !== undefined && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
+  const response = await fetch(path, { ...init, headers });
   if (!response.ok) {
+    if (response.status === 401) {
+      clearAccessToken();
+      window.dispatchEvent(new Event(AUTH_UNAUTHORIZED_EVENT));
+    }
     let detail = response.statusText;
     try {
       const body = await response.json();
@@ -193,10 +276,38 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new ApiError(response.status, detail);
   }
+  if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
 }
 
 export const api = {
+  // --- auth ---
+  login: (email: string, password: string) =>
+    request<TokenResponse>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ email, password }),
+    }),
+  me: () => request<CurrentUser>("/api/auth/me"),
+  logout: () => request<void>("/api/auth/logout", { method: "POST" }),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    request<void>("/api/auth/password", {
+      method: "POST",
+      body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+    }),
+  listUsers: () => request<UserList>("/api/auth/users"),
+  createUser: (data: UserCreate) =>
+    request<UserRead>("/api/auth/users", { method: "POST", body: JSON.stringify(data) }),
+  updateUser: (userId: string, data: UserUpdate) =>
+    request<UserRead>(`/api/auth/users/${userId}`, {
+      method: "PATCH",
+      body: JSON.stringify(data),
+    }),
+  resetUserPassword: (userId: string, password: string) =>
+    request<void>(`/api/auth/users/${userId}/password`, {
+      method: "POST",
+      body: JSON.stringify({ password }),
+    }),
+
   health: () => request<HealthResponse>("/api/health"),
   readiness: () => request<ReadinessResponse>("/api/health/ready"),
   listProjects: () => request<ProjectList>("/api/projects"),
@@ -231,5 +342,7 @@ export const api = {
 /** WebSocket URL for the workflow event stream (audit replay + live pub/sub). */
 export function workflowEventsUrl(workflowId: string): string {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${protocol}//${window.location.host}/api/workflows/${workflowId}/events`;
+  const token = getAccessToken();
+  const query = token ? `?token=${encodeURIComponent(token)}` : "";
+  return `${protocol}//${window.location.host}/api/workflows/${workflowId}/events${query}`;
 }
