@@ -12,11 +12,14 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.agents.shared.tasks import coerce_text_list
+
 # Specialists the PM may assign in this phase. Phase 3+ widens this as
 # more agents land (docs/ROADMAP.md) — software_engineer landed in Phase 3.
 AVAILABLE_SPECIALISTS: tuple[str, ...] = (
     "research_analyst",
     "software_engineer",
+    "data_analyst",
     "code_reviewer",
     "qa_engineer",
 )
@@ -31,6 +34,11 @@ class PlannedTask(BaseModel):
     acceptance_criteria: list[str] = Field(min_length=1)
     assigned_agent: str
     depends_on: list[str] = Field(default_factory=list)
+
+    @field_validator("acceptance_criteria", "depends_on", mode="before")
+    @classmethod
+    def _string_lists(cls, value: object) -> object:
+        return coerce_text_list(value)
 
     @field_validator("assigned_agent")
     @classmethod

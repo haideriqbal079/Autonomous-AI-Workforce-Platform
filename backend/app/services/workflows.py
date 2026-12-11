@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.logging import log_extra
 from app.core.permissions import Principal, can_access_owned
+from app.core.tracing import trace_id_for_workflow
 from app.db.models import Workflow
 from app.db.repositories.projects import ProjectRepository
 from app.db.repositories.research import ResearchRunRepository
@@ -23,9 +24,11 @@ from app.db.session import get_session_factory
 from app.integrations import locks
 from app.integrations.queue import get_queue
 from app.integrations.redis import get_redis
+from app.schemas.dataset import DatasetRead
 from app.schemas.research import LlmUsage
 from app.schemas.workflow import (
     AgentRunRead,
+    ArtifactContentResponse,
     ArtifactRead,
     PlanRead,
     TaskRead,
@@ -33,6 +36,8 @@ from app.schemas.workflow import (
     WorkflowCreateRequest,
     WorkflowDetailResponse,
 )
+from app.services.artifacts import read_artifact_content
+from app.services.datasets import DatasetService
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +52,14 @@ class ProjectNotFoundError(Exception):
 
 class WorkflowNotResumableError(Exception):
     """Resume requested for a finished workflow or while a worker holds the lock."""
+
+
+class ArtifactNotFoundError(Exception):
+    """The artifact does not exist for this workflow."""
+
+
+class ArtifactUnreadableError(Exception):
+    """The artifact exists but its payload cannot be served (missing/oversized)."""
 
 
 class WorkflowService:
@@ -64,6 +77,12 @@ class WorkflowService:
                 raise ProjectNotFoundError(f"project {data.project_id} not found")
             repo = ResearchRunRepository(session)
             budget = {"max_tokens": get_settings().workflow_max_total_tokens}
+            # Validate attachments before creating anything: a rejected dataset
+            # must not leave a half-created workflow behind. The rows are
+            # attached inside the same transaction (one workflow per dataset).
+            datasets = await DatasetService.validate_for_workflow(
+                session, project.id, data.dataset_ids
+            )
             workflow = await repo.create_workflow(
                 project.id,
                 data.goal,
@@ -71,6 +90,17 @@ class WorkflowService:
                 inputs={"question": data.goal, "context": data.context},
                 budget=budget,
             )
+            if datasets:
+                await DatasetService.attach(session, datasets, workflow.id)
+                await repo.append_audit(
+                    workflow.id,
+                    _actor(principal),
+                    "datasets_attached",
+                    {
+                        "dataset_ids": [str(dataset.id) for dataset in datasets],
+                        "names": [dataset.name for dataset in datasets],
+                    },
+                )
             await repo.append_audit(
                 workflow.id,
                 _actor(principal),
@@ -99,7 +129,7 @@ class WorkflowService:
             if detail is None:
                 raise WorkflowNotFoundError(f"workflow {workflow_id} not found")
             workflow: Workflow = detail["workflow"]
-            if not await _can_access_workflow(session, workflow, principal):
+            if not await can_access_workflow(session, workflow, principal):
                 raise WorkflowNotFoundError(f"workflow {workflow_id} not found")
             usage = detail["usage"]
             plan_artifact = detail["plan_artifact"]
@@ -124,8 +154,46 @@ class WorkflowService:
             artifacts=[
                 ArtifactRead.model_validate(a, from_attributes=True) for a in detail["artifacts"]
             ],
+            datasets=[
+                DatasetRead.model_validate(d, from_attributes=True) for d in detail["datasets"]
+            ],
             usage=LlmUsage(**usage),
+            trace_id=trace_id_for_workflow(workflow.id),
             lock_held=await self._lock_held(workflow_id),
+        )
+
+    async def get_artifact_content(
+        self, workflow_id: UUID, artifact_id: UUID, *, principal: Principal | None = None
+    ) -> ArtifactContentResponse:
+        """Serve one artifact's JSON payload to the UI (charts, reports, code).
+
+        The payload is bounded by ``artifact_content_max_bytes``; oversized or
+        unreadable files are a 409-style "by reference only" state instead of
+        being streamed into the browser. Ownership is checked on the workflow.
+        """
+        async with get_session_factory()() as session:
+            repo = ResearchRunRepository(session)
+            workflow = await repo.get_workflow(workflow_id)
+            if workflow is None or not await can_access_workflow(session, workflow, principal):
+                raise WorkflowNotFoundError(f"workflow {workflow_id} not found")
+            artifact = await repo.get_artifact(workflow_id, artifact_id)
+            if artifact is None:
+                raise ArtifactNotFoundError("artifact not found for this workflow")
+            path = artifact.path
+            max_bytes = get_settings().artifact_content_max_bytes
+        content = read_artifact_content(path, max_bytes=max_bytes)
+        if content is None:
+            raise ArtifactUnreadableError(
+                "artifact content is unavailable or exceeds the display limit"
+            )
+        return ArtifactContentResponse(
+            id=artifact.id,
+            kind=artifact.kind,
+            path=artifact.path,
+            summary=artifact.summary,
+            created_by_agent=artifact.created_by_agent,
+            version=artifact.version,
+            content=content,
         )
 
     async def resume_workflow(
@@ -137,7 +205,7 @@ class WorkflowService:
         async with factory() as session:
             repo = ResearchRunRepository(session)
             workflow = await repo.get_workflow(workflow_id)
-            if workflow is None or not await _can_access_workflow(session, workflow, principal):
+            if workflow is None or not await can_access_workflow(session, workflow, principal):
                 raise WorkflowNotFoundError(f"workflow {workflow_id} not found")
             if workflow.status in ("completed", "cancelled"):
                 raise WorkflowNotResumableError(
@@ -171,7 +239,7 @@ class WorkflowService:
         """Raise ``WorkflowNotFoundError`` unless the caller may read this workflow."""
         async with get_session_factory()() as session:
             workflow = await ResearchRunRepository(session).get_workflow(workflow_id)
-            if workflow is None or not await _can_access_workflow(session, workflow, principal):
+            if workflow is None or not await can_access_workflow(session, workflow, principal):
                 raise WorkflowNotFoundError(f"workflow {workflow_id} not found")
 
 
@@ -179,7 +247,7 @@ def _actor(principal: Principal | None) -> str:
     return "user" if principal is None else f"user:{principal.id}"
 
 
-async def _can_access_workflow(
+async def can_access_workflow(
     session: AsyncSession, workflow: Workflow, principal: Principal | None
 ) -> bool:
     if principal is None or principal.sees_whole_workspace:

@@ -32,6 +32,7 @@ async def test_migrations_create_all_documented_tables(migrated_client: AsyncCli
         "approvals",
         "audit_log",
         "mcp_tools",
+        "datasets",
         "alembic_version",
     }
     async with get_session_factory()() as session:
@@ -78,3 +79,29 @@ async def test_liveness_does_not_touch_dependencies(migrated_client: AsyncClient
     resp = await migrated_client.get("/api/health")
     assert resp.status_code == 200
     assert resp.json()["status"] == "ok"
+
+
+async def test_create_workflow_without_datasets(migrated_client: AsyncClient) -> None:
+    """Datasets are optional: research can start with an empty dataset list."""
+    client = migrated_client
+    project = await client.post(
+        "/api/projects", json={"name": "Calculator_AI", "description": "No datasets yet"}
+    )
+    assert project.status_code == 201, project.text
+    project_id = project.json()["id"]
+
+    created = await client.post(
+        "/api/workflows",
+        json={
+            "project_id": project_id,
+            "goal": "Assess the pilot program for expansion.",
+        },
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["status"] == "planning"
+    assert body["workflow_id"]
+
+    detail = await client.get(f"/api/workflows/{body['workflow_id']}")
+    assert detail.status_code == 200
+    assert detail.json()["datasets"] == []

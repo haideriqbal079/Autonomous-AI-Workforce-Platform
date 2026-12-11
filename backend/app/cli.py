@@ -152,6 +152,19 @@ async def _run(args: argparse.Namespace) -> int:
     raise SystemExit(f"unknown command {args.command!r}")
 
 
+async def _main(args: argparse.Namespace) -> int:
+    """Run one command with the engine created and disposed on the same loop.
+
+    asyncpg connections are bound to the loop that created them, so the engine
+    must not be initialized before ``asyncio.run`` or disposed in a second loop.
+    """
+    init_engine()
+    try:
+        return await _run(args)
+    finally:
+        await dispose_engine()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -159,9 +172,8 @@ def main(argv: list[str] | None = None) -> int:
         # asyncpg cannot use the default ProactorEventLoop (mirrors conftest).
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     get_settings()  # surface configuration errors before touching the database
-    init_engine()
     try:
-        return asyncio.run(_run(args))
+        return asyncio.run(_main(args))
     except (UserConflictError, UserNotFoundError, LastAdminProtectionError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -170,8 +182,6 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     except KeyboardInterrupt:
         return 130
-    finally:
-        asyncio.run(dispose_engine())
 
 
 if __name__ == "__main__":

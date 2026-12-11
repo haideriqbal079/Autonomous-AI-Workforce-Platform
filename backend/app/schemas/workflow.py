@@ -8,17 +8,24 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from app.schemas.dataset import DatasetRead
 from app.schemas.research import LlmUsage
 
 
 class WorkflowCreateRequest(BaseModel):
-    """Create a research workflow: rows first, then enqueue the worker task."""
+    """Create a research/analytics workflow: rows first, then enqueue the worker.
+
+    ``dataset_ids`` are project-owned CSVs uploaded through ``POST /api/datasets``.
+    They are validated and attached to this workflow inside the create
+    transaction; the worker then hands them to Data Analyst tasks by name/path.
+    """
 
     project_id: UUID
     goal: str = Field(min_length=10, max_length=4000)
     # User-supplied information the agent may cite as external evidence; stored
     # on the workflow (never logged) so a restarted run can rebuild its input.
     context: str = Field(default="", max_length=8000)
+    dataset_ids: list[UUID] = Field(default_factory=list)
 
 
 class WorkflowCreatedResponse(BaseModel):
@@ -77,6 +84,18 @@ class ArtifactVersionRead(BaseModel):
     created_by_agent: str | None
 
 
+class ArtifactContentResponse(BaseModel):
+    """One artifact's JSON payload (charts carry base64 PNG bytes)."""
+
+    id: UUID
+    kind: str
+    path: str
+    summary: str | None
+    created_by_agent: str | None
+    version: int
+    content: Any
+
+
 class ArtifactDiffResponse(BaseModel):
     """Unified diff between an artifact and the previous attempt of the same file."""
 
@@ -97,7 +116,11 @@ class WorkflowDetailResponse(BaseModel):
     plan: PlanRead | None = None
     agent_runs: list[AgentRunRead]
     artifacts: list[ArtifactRead]
+    datasets: list[DatasetRead] = []
     usage: LlmUsage
+    # Deterministic per-workflow observability trace id (links every LLM/tool
+    # call and audit row to the same trace in the UI).
+    trace_id: str | None = None
     # True while a worker owns the distributed lock — drives the UI's resume hint.
     lock_held: bool
 

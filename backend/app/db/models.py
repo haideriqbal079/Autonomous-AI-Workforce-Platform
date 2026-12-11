@@ -122,6 +122,39 @@ class Task(Base, TimestampMixin):
     )
 
 
+class Dataset(Base, TimestampMixin):
+    """An uploaded analytics dataset (Phase 4).
+
+    The CSV bytes live on disk (``analytics_upload_dir``); this row is the
+    source of truth for ownership and for the workflow attachment. A dataset is
+    created against a project and attached to exactly one workflow at workflow
+    creation, so later runs cannot silently reuse a different file's name.
+    """
+
+    __tablename__ = "datasets"
+
+    id: Mapped[UUID] = mapped_column(Uuid(), primary_key=True, default=uuid4)
+    project_id: Mapped[UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    workflow_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("workflows.id", ondelete="SET NULL"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    content_type: Mapped[str] = mapped_column(String(100), default="text/csv", nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    row_count: Mapped[int | None] = mapped_column(Integer)
+    checksum: Mapped[str] = mapped_column(String(64), nullable=False)
+    storage_path: Mapped[str] = mapped_column(Text, nullable=False)
+    uploaded_by: Mapped[UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True
+    )
+
+    __table_args__ = (
+        UniqueConstraint("workflow_id", "name", name="uq_datasets_workflow_name"),
+    )
+
+
 class Artifact(Base, TimestampMixin):
     __tablename__ = "artifacts"
 
@@ -181,9 +214,20 @@ class LlmCall(Base):
     # fails before returning usage.
     status: Mapped[str] = mapped_column(String(20), default="success", nullable=False)
     error: Mapped[str | None] = mapped_column(Text)
+    # Observability linkage (Phase 4): the UI can walk a workflow's trace to
+    # every LLM call without reading logs. The trace id is deterministic per
+    # workflow; span/parent ids are generated per call.
+    trace_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    span_id: Mapped[str | None] = mapped_column(String(16))
+    parent_span_id: Mapped[str | None] = mapped_column(String(16))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
     )
+
+    @property
+    def total_tokens(self) -> int:
+        """Derived usage total (the table stores prompt/completion only)."""
+        return (self.prompt_tokens or 0) + (self.completion_tokens or 0)
 
 
 class ToolCall(Base):
@@ -197,6 +241,9 @@ class ToolCall(Base):
     args_digest: Mapped[str | None] = mapped_column(Text)
     result_status: Mapped[str] = mapped_column(String(20), nullable=False)
     duration_ms: Mapped[int | None] = mapped_column(Integer)
+    trace_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    span_id: Mapped[str | None] = mapped_column(String(16))
+    parent_span_id: Mapped[str | None] = mapped_column(String(16))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -231,6 +278,7 @@ class AuditLog(Base):
     actor: Mapped[str] = mapped_column(String(120), nullable=False)  # agent name or user id
     event_type: Mapped[str] = mapped_column(String(120), nullable=False)
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
+    trace_id: Mapped[str | None] = mapped_column(String(32), index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
     )

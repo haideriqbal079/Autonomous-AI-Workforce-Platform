@@ -59,6 +59,11 @@ ESCALATION_APPROVAL_ACTION = "failure_escalation"
 class OrchestrationStoreProtocol(Protocol):
     """What supervisor graph nodes may call (see module docstring)."""
 
+    @property
+    def workflow_id(self) -> UUID:
+        """The workflow this store executes (also seeds the trace id)."""
+        ...
+
     async def persist_plan(self, plan: TaskPlan) -> int:
         """Persist the plan (idempotent per revision); returns its revision."""
         ...
@@ -76,6 +81,10 @@ class OrchestrationStoreProtocol(Protocol):
     async def load_tasks(self) -> list[TaskView]: ...
 
     async def input_summaries(self, task_id: UUID) -> list[tuple[str, str]]: ...
+
+    async def datasets(self) -> list[dict[str, Any]]:
+        """CSV datasets attached to this workflow (id/name/storage path)."""
+        ...
 
     async def input_artifacts(self, task_id: UUID) -> list[TaskArtifactView]:
         """Dependency outputs for this task (by reference + bounded content)."""
@@ -108,7 +117,7 @@ class OrchestrationStoreProtocol(Protocol):
         *,
         agent: str,
         outcome: TaskOutcome,
-        usage: dict[str, int],
+        usage: dict[str, Any],
     ) -> None: ...
 
     async def fail_task(
@@ -133,9 +142,16 @@ class OrchestrationStoreProtocol(Protocol):
 
     async def mark_failed(self, error: str) -> None: ...
 
-    async def get_resume_decision(self) -> dict[str, Any] | None:
+    async def get_resume_decision(
+        self, approval_id: str | None = None
+    ) -> dict[str, Any] | None:
         """Latest decided approval → ``Command(resume=...)`` value (None =
-        still pending: a redelivered job must not resume the interrupt)."""
+        still pending: a redelivered job must not resume the interrupt).
+
+        ``approval_id`` (the id carried by the pending interrupt) pins the
+        decision to the gate actually parked, so a stale plan decision can
+        never be replayed into a later escalation interrupt.
+        """
         ...
 
 
@@ -262,12 +278,20 @@ class OrchestrationStore:
             )
         return artifact.path if artifact else ""
 
-    async def get_resume_decision(self) -> dict[str, Any] | None:
+    async def get_resume_decision(
+        self, approval_id: str | None = None
+    ) -> dict[str, Any] | None:
         async with get_session_factory()() as session:
-            approval = await OrchestrationRepository(session).latest_decided_approval(
-                self._workflow_id
-            )
-        if approval is None:
+            repo = OrchestrationRepository(session)
+            approval = None
+            if approval_id:
+                try:
+                    approval = await repo.get_approval(UUID(approval_id))
+                except ValueError:
+                    approval = None
+            if approval is None:
+                approval = await repo.latest_decided_approval(self._workflow_id)
+        if approval is None or approval.status not in ("approved", "rejected"):
             return None
         return {
             "approval_id": str(approval.id),
@@ -308,6 +332,11 @@ class OrchestrationStore:
         async with get_session_factory()() as session:
             return await OrchestrationRepository(session).input_artifact_summaries(task_id)
 
+    async def datasets(self) -> list[dict[str, Any]]:
+        from app.services.datasets import DatasetService
+
+        return await DatasetService.for_workflow(self._workflow_id)
+
     async def input_artifacts(self, task_id: UUID) -> list[TaskArtifactView]:
         """Dependency outputs, by reference plus bounded inline payloads.
 
@@ -321,7 +350,7 @@ class OrchestrationStore:
         settings = get_settings()
         views: list[TaskArtifactView] = []
         remaining = settings.context_artifacts_max_chars
-        for artifact in rows:
+        for producing_task_id, artifact in rows:
             # UTF-8 worst case is 4 bytes per char: never read past the cap.
             content = read_artifact_content(
                 artifact.path, max_bytes=settings.context_artifacts_max_chars * 4
@@ -338,7 +367,7 @@ class OrchestrationStore:
             views.append(
                 {
                     "artifact_id": str(artifact.id),
-                    "task_id": str(getattr(artifact, "task_id", "") or ""),
+                    "task_id": str(producing_task_id),
                     "name": Path(artifact.path).name,
                     "kind": artifact.kind,
                     "summary": artifact.summary or "",
@@ -511,7 +540,7 @@ class OrchestrationStore:
         *,
         agent: str,
         outcome: TaskOutcome,
-        usage: dict[str, int],
+        usage: dict[str, Any],
     ) -> None:
         """Persist a successful attempt: agent run, task → done, one artifact
         row per outcome draft (files written by reference), completion event."""

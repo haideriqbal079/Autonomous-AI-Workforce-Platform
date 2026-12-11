@@ -39,6 +39,31 @@ export interface ProjectCreate {
   description?: string | null;
 }
 
+// --- Datasets (mirrors app/schemas/dataset.py) ---
+
+export interface DatasetRead {
+  id: string;
+  project_id: string;
+  /** Set once the dataset is attached to a workflow (attach happens once). */
+  workflow_id: string | null;
+  name: string;
+  content_type: string;
+  size_bytes: number;
+  row_count: number | null;
+  created_at: string;
+}
+
+export interface DatasetList {
+  items: DatasetRead[];
+  total: number;
+}
+
+export interface DatasetCreateRequest {
+  project_id: string;
+  filename: string;
+  content: string;
+}
+
 // --- Workflows (mirrors app/schemas/workflow.py) ---
 
 export interface LlmUsage {
@@ -52,6 +77,8 @@ export interface WorkflowCreateRequest {
   project_id: string;
   goal: string;
   context?: string;
+  /** Project-owned CSV uploads; attached to this workflow at creation. */
+  dataset_ids?: string[];
 }
 
 export interface WorkflowCreatedResponse {
@@ -116,6 +143,17 @@ export interface ArtifactDiffResponse {
   unavailable_reason: string | null;
 }
 
+export interface ArtifactContentResponse {
+  id: string;
+  kind: string;
+  path: string;
+  summary: string | null;
+  created_by_agent: string | null;
+  version: number;
+  /** JSON payload; chart data artifacts carry `{mime_type, data_base64, ...}`. */
+  content: unknown;
+}
+
 export interface WorkflowDetailResponse {
   id: string;
   project_id: string;
@@ -125,8 +163,94 @@ export interface WorkflowDetailResponse {
   plan: PlanRead | null;
   agent_runs: AgentRunRead[];
   artifacts: ArtifactRead[];
+  datasets: DatasetRead[];
   usage: LlmUsage;
+  /** Deterministic trace id linking LLM/tool calls and audit rows. */
+  trace_id: string | null;
   lock_held: boolean;
+}
+
+// --- Observability (mirrors app/schemas/observability.py) ---
+
+export interface CostBreakdown {
+  key: string;
+  label: string | null;
+  calls: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  cost_usd: number;
+  /** Calls whose model has no configured price (never guessed into cost_usd). */
+  unpriced_calls: number;
+}
+
+export interface CostSummary {
+  scope: "workflow" | "workspace";
+  workflow_id: string | null;
+  calls: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  cost_usd: number;
+  unpriced_calls: number;
+  by_model: CostBreakdown[];
+  by_agent: CostBreakdown[];
+  by_workflow: CostBreakdown[];
+}
+
+export interface AuditEventRead {
+  id: string;
+  workflow_id: string | null;
+  actor: string;
+  event_type: string;
+  payload: Record<string, unknown>;
+  trace_id: string | null;
+  created_at: string;
+}
+
+export interface AuditEventList {
+  items: AuditEventRead[];
+  total: number;
+}
+
+export interface LlmCallRead {
+  id: string;
+  agent_run_id: string | null;
+  workflow_id: string | null;
+  provider: string | null;
+  model: string;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  cost_usd: number | null;
+  latency_ms: number | null;
+  status: string;
+  error: string | null;
+  trace_id: string | null;
+  span_id: string | null;
+  parent_span_id: string | null;
+  created_at: string;
+}
+
+export interface ToolCallRead {
+  id: string;
+  agent_run_id: string;
+  tool_name: string;
+  args_digest: string | null;
+  result_status: string;
+  duration_ms: number | null;
+  trace_id: string | null;
+  span_id: string | null;
+  parent_span_id: string | null;
+  created_at: string;
+}
+
+export interface WorkflowTrace {
+  workflow_id: string;
+  trace_id: string;
+  llm_calls: LlmCallRead[];
+  tool_calls: ToolCallRead[];
+  audit_events: AuditEventRead[];
 }
 
 // --- Approvals (mirrors app/schemas/approval.py) ---
@@ -316,16 +440,49 @@ export const api = {
       method: "POST",
       body: JSON.stringify(data),
     }),
+
+  // --- datasets (Data Analyst inputs) ---
+  listDatasets: (projectId: string) =>
+    request<DatasetList>(`/api/datasets?project_id=${encodeURIComponent(projectId)}`),
+  uploadDataset: (data: DatasetCreateRequest) =>
+    request<DatasetRead>("/api/datasets", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
   createWorkflow: (data: WorkflowCreateRequest) =>
     request<WorkflowCreatedResponse>("/api/workflows", {
       method: "POST",
       body: JSON.stringify(data),
     }),
   getWorkflow: (id: string) => request<WorkflowDetailResponse>(`/api/workflows/${id}`),
+  getWorkflowTrace: (id: string) =>
+    request<WorkflowTrace>(`/api/workflows/${id}/trace`),
+  getArtifactContent: (workflowId: string, artifactId: string) =>
+    request<ArtifactContentResponse>(
+      `/api/workflows/${workflowId}/artifacts/${artifactId}`,
+    ),
   getArtifactDiff: (workflowId: string, artifactId: string) =>
     request<ArtifactDiffResponse>(
       `/api/workflows/${workflowId}/artifacts/${artifactId}/diff`,
     ),
+  getCosts: (workflowId?: string) =>
+    request<CostSummary>(
+      `/api/costs${workflowId ? `?workflow_id=${encodeURIComponent(workflowId)}` : ""}`,
+    ),
+  listAuditEvents: (params: {
+    workflow_id?: string;
+    actor?: string;
+    event_type?: string;
+    limit?: number;
+    offset?: number;
+  } = {}) => {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined && value !== "") query.set(key, String(value));
+    }
+    const suffix = query.toString();
+    return request<AuditEventList>(`/api/audit${suffix ? `?${suffix}` : ""}`);
+  },
   resumeWorkflow: (id: string) =>
     request<WorkflowDetailResponse>(`/api/workflows/${id}/resume`, { method: "POST" }),
   listApprovals: (status?: string) =>

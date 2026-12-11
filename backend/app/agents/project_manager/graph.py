@@ -33,6 +33,7 @@ class PlanState(TypedDict, total=False):
 
     goal: str
     supplied_context: str
+    datasets: list[dict[str, Any]]
     plan: TaskPlan
 
 
@@ -46,7 +47,11 @@ class ReplanInputs(TypedDict, total=False):
 
 
 async def plan_node(state: PlanState, agent: ProjectManagerAgent) -> dict[str, Any]:
-    plan = await agent.plan(state["goal"], state.get("supplied_context", ""))
+    plan = await agent.plan(
+        state["goal"],
+        state.get("supplied_context", ""),
+        datasets=state.get("datasets", []),
+    )
     return {"plan": plan}
 
 
@@ -70,6 +75,7 @@ class ProjectManagerAgent(BaseAgent):
         supplied_context: str = "",
         *,
         replan: ReplanInputs | None = None,
+        datasets: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
     ) -> TaskPlan:
         """Produce a semantically valid task DAG.
 
@@ -79,9 +85,9 @@ class ProjectManagerAgent(BaseAgent):
         after repair is an agent failure — the workflow fails honestly.
         """
         user_prompt = (
-            _replan_prompt(goal, replan)
+            _replan_prompt(goal, replan, datasets)
             if replan is not None
-            else prompts.plan_prompt(goal, supplied_context)
+            else prompts.plan_prompt(goal, supplied_context, datasets)
         )
         plan = await self.complete_structured(
             node="plan",
@@ -119,11 +125,16 @@ class ProjectManagerAgent(BaseAgent):
         return repaired
 
 
-def _replan_prompt(goal: str, replan: ReplanInputs) -> str:
+def _replan_prompt(
+    goal: str,
+    replan: ReplanInputs,
+    datasets: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+) -> str:
     return prompts.replan_prompt(
         goal,
         json.dumps(replan.get("completed", []), ensure_ascii=False),
         json.dumps(replan.get("failed", []), ensure_ascii=False),
         json.dumps(replan.get("pending", []), ensure_ascii=False),
         str(replan.get("error_feedback", "")),
+        datasets,
     )

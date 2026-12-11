@@ -6,10 +6,11 @@
 2. **Every tool call is audited** — server, tool name, redacted args digest, status, duration → `tool_calls` table.
 3. **Tool results are untrusted data.** They are wrapped in delimiters and passed as observations; agents are instructed (and state schemas designed) so tool output can never inject new goals into the workflow.
 
-Status: **implemented (Phase 3).** `web-search` and `filesystem` are in-repo
-stdio servers (`backend/app/mcp_servers/`); `sandbox-exec` is the built-in
-execution boundary, allowlisted like a server but executed by `SandboxClient`
-in the worker (never as an MCP server process).
+Status: **implemented (Phase 3); `db-readonly` added in Phase 4.**
+`web-search`, `filesystem` and `db-readonly` are in-repo stdio servers
+(`backend/app/mcp_servers/`); `sandbox-exec` is the built-in execution
+boundary, allowlisted like a server but executed by `SandboxClient` in the
+worker (never as an MCP server process).
 
 ## MCP servers (initial set)
 
@@ -28,6 +29,7 @@ Anything that leaves the system boundary (email, Slack, external APIs, writes ou
 - `integrations/mcp_client.py` owns connections to MCP servers: startup/shutdown lifecycle, health checks, retries, and timeouts. One client instance per server, injected into the registry.
 - `agents/shared/tool_registry.py` exposes `get_tools(agent) -> list[Tool]` filtered by the `mcp_tools` allowlist table + built-in tools (sandbox). Agents receive ready `Tool` objects bound to their identity; they cannot construct raw MCP calls. `forbidden` entries are never handed out (and invoking one fails explicitly), `approval_required` is scoped to the task/run, and every attempt is audited with a **redacted** args digest (`tool_calls` when an `agent_run_id` exists, plus `audit_log`) — raw arguments are never stored. Startup loads the allowlist and caches advertised tool schemas; an unavailable server degrades to "tool missing", never a worker crash.
 - `web-search` exposes `search(query, limit)` (Wikipedia search API today; swap the provider inside the server). `filesystem` exposes `read_file`/`list_dir`/`write_file`, hard-scoped to `MCP_FILESYSTEM_ROOT` (`MCP_FILESYSTEM_ROOT`, default `data/workspace`): traversal, absolute paths, drive-relative paths and symlink escapes are rejected; reads/writes are byte-capped.
+- `db-readonly` exposes `list_tables()`, `sample_table(table, limit)` and `query(sql, params)` over the SQLite analytics DB at `MCP_DB_PATH` (default `data/analytics.db`; absent DB degrades to "not configured"/an empty list, never a crash). It opens the file through SQLite's read-only URI mode (`mode=ro`) and sets `PRAGMA query_only`, rejects comments before parsing, allows one `SELECT`/`WITH` statement per call with at least one trailing semicolon tolerated, quotes table names from `sqlite_master` rather than interpolating model output, caps results at 200 rows and aborts runaway statements with a progress-handler budget. The Data Analyst wraps output as untrusted data.
 - The **sandbox is not "just another tool"**: it is a hard execution boundary. `integrations/sandbox.py` enforces image pinning, no network, resource caps, timeouts, and captures stdout/stderr/exit code/files as artifacts. Agents only ever see a client API, never Docker directly.
 - Adding a capability = add/enable an MCP server + allowlist row + risk classification. No agent code changes — that is the point of the MCP boundary.
 

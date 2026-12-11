@@ -1,161 +1,190 @@
-import { useCallback, useEffect, useState } from "react";
-import {
-  api,
-  AUTH_UNAUTHORIZED_EVENT,
-  clearAccessToken,
-  getAccessToken,
-  type CurrentUser,
-  type WorkflowCreatedResponse,
-} from "./api/client";
-import ApprovalsView from "./features/approvals/ApprovalsView";
-import LoginView from "./features/auth/LoginView";
-import ProjectsView from "./features/projects/ProjectsView";
-import AccountView from "./features/users/AccountView";
-import UsersView from "./features/users/UsersView";
-import WorkflowDetailView from "./features/workflows/WorkflowDetailView";
-
-type Route =
-  | { view: "projects" }
-  | { view: "workflow"; id: string }
-  | { view: "approvals" }
-  | { view: "users" }
-  | { view: "account" };
-
-// Minimal hash router (#/workflows/:id, #/approvals, #/users, #/account) — no
-// routing dependency yet; swap for a real router when views multiply.
-function routeFromHash(): Route {
-  if (/^#\/approvals$/.test(window.location.hash)) return { view: "approvals" };
-  if (/^#\/users$/.test(window.location.hash)) return { view: "users" };
-  if (/^#\/account$/.test(window.location.hash)) return { view: "account" };
-  const match = /^#\/workflows\/([\w-]+)$/.exec(window.location.hash);
-  return match ? { view: "workflow", id: match[1] } : { view: "projects" };
-}
-
-function roleAllows(role: string, allowed: string[]): boolean {
-  return allowed.includes(role);
-}
+import { useEffect, useState } from "react";
+import { api, setToken, getToken, type CurrentUser } from "./api";
+import { Sidebar } from "./components/layout/Sidebar";
+import { TopNav } from "./components/layout/TopNav";
+import LoginPage from "./components/pages/LoginPage";
+import DashboardPage from "./components/pages/DashboardPage";
+import GenerateTaskPage from "./components/pages/GenerateTaskPage";
+import ProjectsPage from "./components/pages/ProjectsPage";
+import ApprovalsPage from "./components/pages/ApprovalsPage";
+import WorkforcePage from "./components/pages/WorkforcePage";
+import CostsPage from "./components/pages/CostsPage";
+import AuditPage from "./components/pages/AuditPage";
+import UsersPage from "./components/pages/UsersPage";
+import SettingsPage from "./components/pages/SettingsPage";
+import WorkflowDetailPage from "./components/pages/WorkflowDetailPage";
 
 export default function App() {
-  const [route, setRoute] = useState(routeFromHash);
   const [user, setUser] = useState<CurrentUser | null>(null);
   const [checking, setChecking] = useState(true);
+  const [page, setPage] = useState("Dashboard");
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [online, setOnline] = useState(false);
+  const [error, setError] = useState("");
 
-  useEffect(() => {
-    const onHashChange = () => setRoute(routeFromHash());
-    window.addEventListener("hashchange", onHashChange);
-    return () => window.removeEventListener("hashchange", onHashChange);
-  }, []);
+  // ==========================================
+  // AUTH
+  // ==========================================
 
-  // Restore an existing session (token in storage) and react to expired or
-  // revoked credentials signalled by the API client.
   useEffect(() => {
     let cancelled = false;
-    async function restore(): Promise<void> {
-      if (!getAccessToken()) {
+    async function restore() {
+      if (!getToken()) {
         setChecking(false);
         return;
       }
       try {
-        const me = await api.me();
+        const me = await api<CurrentUser>("/api/auth/me");
         if (!cancelled) setUser(me);
+        if (!cancelled) setOnline(true);
       } catch {
-        /* 401 already cleared the token and notified the app */
+        if (!cancelled) setOnline(false);
+        setToken(null);
       } finally {
         if (!cancelled) setChecking(false);
       }
     }
     void restore();
-    const onUnauthorized = () => setUser(null);
-    window.addEventListener(AUTH_UNAUTHORIZED_EVENT, onUnauthorized);
+    const onUnauth = () => {
+      setUser(null);
+      setPage("Login");
+    };
+    window.addEventListener("awf:unauthorized", onUnauth as EventListener);
     return () => {
       cancelled = true;
-      window.removeEventListener(AUTH_UNAUTHORIZED_EVENT, onUnauthorized);
+      window.removeEventListener("awf:unauthorized", onUnauth as EventListener);
     };
   }, []);
 
-  const signOut = useCallback(async (): Promise<void> => {
+  const signOut = async () => {
     try {
-      await api.logout();
+      await api("/api/auth/logout", { method: "POST" });
     } catch {
-      /* the token may already be invalid; clearing locally is enough */
+      /* ignore logout errors */
     }
-    clearAccessToken();
+    setToken(null);
     setUser(null);
-    window.location.hash = "";
-  }, []);
+    setPage("Login");
+    setError("");
+  };
+
+  const canManageUsers = user?.role === "admin";
 
   if (checking) {
-    return <main style={{ fontFamily: "system-ui, sans-serif", padding: "2rem" }}>Checking session…</main>;
-  }
-  if (!user) {
-    return <LoginView onAuthenticated={setUser} />;
+    return (
+      <div className="flex flex-col items-center justify-center min-h-screen bg-[#0b1020]">
+        <div className="animate-spin w-8 h-8 border-4 border-indigo-500/30 border-t-indigo-500 rounded-full mb-4"></div>
+        <p className="text-slate-500">Loading session…</p>
+      </div>
+    );
   }
 
-  const canWrite = roleAllows(user.role, ["admin", "manager", "developer"]);
-  const canDecide = roleAllows(user.role, ["admin", "manager"]);
-  const canManageUsers = roleAllows(user.role, ["admin"]);
+  if (!user) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-screen bg-[#0b1020]">
+        <LoginPage onAuthenticated={setUser} />
+      </div>
+    );
+  }
 
   return (
-    <div>
-      <header
-        style={{
-          fontFamily: "system-ui, sans-serif",
-          display: "flex",
-          gap: "1rem",
-          alignItems: "center",
-          justifyContent: "flex-end",
-          padding: "0.5rem 1rem",
-          borderBottom: "1px solid #ddd",
-          background: "#fafafa",
-        }}
-      >
-        <span>
-          {user.email} · <strong>{user.role}</strong>
-        </span>
-        <a href="#/approvals">Approvals</a>
-        {canManageUsers && <a href="#/users">Users</a>}
-        <a href="#/account">Account</a>
-        <button type="button" onClick={() => void signOut()}>
-          Sign out
-        </button>
-      </header>
-      {route.view === "workflow" ? (
-        <WorkflowDetailView
-          workflowId={route.id}
-          canResume={canWrite}
-          onBack={() => {
-            window.location.hash = "";
-          }}
-        />
-      ) : route.view === "approvals" ? (
-        <ApprovalsView
-          canDecide={canDecide}
-          onBack={() => {
-            window.location.hash = "";
-          }}
-        />
-      ) : route.view === "account" ? (
-        <AccountView
-          user={user}
-          onBack={() => {
-            window.location.hash = "";
-          }}
-        />
-      ) : route.view === "users" && canManageUsers ? (
-        <UsersView
-          currentUserId={user.id}
-          onBack={() => {
-            window.location.hash = "";
-          }}
-        />
-      ) : (
-        <ProjectsView
-          canWrite={canWrite}
-          onWorkflowCreated={(workflow: WorkflowCreatedResponse) => {
-            window.location.hash = `#/workflows/${workflow.workflow_id}`;
-          }}
+    <div className="app-shell">
+      <Sidebar
+        user={user}
+        onLogout={signOut}
+        collapsed={menuOpen}
+        setCollapsed={setMenuOpen}
+        page={page}
+        setPage={setPage}
+        canManageUsers={canManageUsers}
+      />
+
+      {menuOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-black/55"
+          onClick={() => setMenuOpen(false)}
         />
       )}
+
+      <main className="main-area">
+        <TopNav
+          online={online}
+          onLogout={signOut}
+          page={page}
+        />
+
+        <div className="content">
+          {error && (
+            <div className="mb-6 p-4 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-sm">
+              {error}
+              <button
+                onClick={() => setError("")}
+                className="ml-4 text-red-400 hover:text-red-300"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
+          {page === "Dashboard" && <DashboardPage setPage={setPage} />}
+          {page === "Generate Task" && <GenerateTaskPage setPage={setPage} />}
+          {page.startsWith("Generate Task:") && (
+            <GenerateTaskPage
+              setPage={setPage}
+              defaultAgent={page.slice("Generate Task:".length)}
+            />
+          )}
+          {page === "All Projects" && <ProjectsPage setPage={setPage} />}
+          {page === "Approvals" && <ApprovalsPage />}
+          {page === "AI Workforce" && <WorkforcePage setPage={setPage} />}
+          {page === "Costs" && <CostsPage />}
+          {page === "Audit Log" && <AuditPage />}
+          {page === "Users" && canManageUsers && <UsersPage />}
+          {page === "Settings" && <SettingsPage />}
+          {page.startsWith("Workflow:") && (
+            <WorkflowDetailPage
+              workflowId={page.slice("Workflow:".length)}
+              onBack={() => setPage("Dashboard")}
+            />
+          )}
+          {!(
+            page === "Dashboard" ||
+            page === "Generate Task" ||
+            page.startsWith("Generate Task:") ||
+            page === "All Projects" ||
+            page === "Approvals" ||
+            page === "AI Workforce" ||
+            page === "Costs" ||
+            page === "Audit Log" ||
+            page === "Settings" ||
+            (canManageUsers && page === "Users") ||
+            page.startsWith("Workflow:")
+          ) && (
+            <section className="panel coming-soon">
+              <div>
+                <div className="w-8 h-8 rounded-full bg-indigo-500/10 text-indigo-400 flex items-center justify-center text-xs font-bold mb-4">
+                  ✦
+                </div>
+                <h2 className="text-2xl font-bold text-slate-50">{page}</h2>
+                <p className="text-slate-500 text-sm">
+                  This workspace module is part of the next development phase.
+                </p>
+                <button
+                  className="primary-btn"
+                  onClick={() => setPage("Dashboard")}
+                >
+                  Back to dashboard
+                </button>
+              </div>
+            </section>
+          )}
+
+          <footer className="footer">
+            <span>© 2026 AI Workforce Platform</span>
+            <span>Powered by autonomous agents ✦</span>
+          </footer>
+        </div>
+      </main>
     </div>
   );
 }

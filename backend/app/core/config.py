@@ -25,7 +25,7 @@ class Settings(BaseSettings):
 
     redis_url: str = "redis://localhost:6379/0"
 
-    cors_origins: list[str] = ["http://localhost:5173", "http://localhost:3000"]
+    cors_origins: list[str] = ["http://localhost:5173", "http://localhost:3000", "http://127.0.0.1:3000", "http://127.0.0.1:5173"]
 
     # Agent workspace for artifact files (reports, code, data). Relative to the
     # backend working directory.
@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     research_analyst_model: str | None = None
     project_manager_model: str | None = None
     software_engineer_model: str | None = None
+    data_analyst_model: str | None = None
     code_reviewer_model: str | None = None
     qa_engineer_model: str | None = None
 
@@ -56,6 +57,9 @@ class Settings(BaseSettings):
     # the consuming agent's context only when it fits these caps.
     context_artifact_max_chars: int = 8_000
     context_artifacts_max_chars: int = 24_000
+    # Artifact content endpoint cap: charts are base64 PNGs inside JSON, so this
+    # is larger than the prompt-context caps but still bounded.
+    artifact_content_max_bytes: int = 10_000_000
 
     # Orchestrator policy (docs/ARCHITECTURE.md §5: config-driven defaults).
     # Tasks retry per ``max_task_retries`` attempts before the PM replans;
@@ -63,6 +67,10 @@ class Settings(BaseSettings):
     max_parallel_tasks: int = 3
     max_task_retries: int = 3
     max_replans: int = 2
+    # LangGraph superstep bound for one run (plan + waves + retries + replans).
+    # The framework default (25) is too small for a multi-task plan that burns
+    # its retry budget; exhausting this is a crash, not a workflow outcome.
+    graph_recursion_limit: int = 200
     # Gate-driven revisions of an implementation (review/QA asking for changes)
     # are bounded separately from failure retries: the initial implementation
     # plus at most ``max_revisions`` revised implementations. Exhaustion
@@ -74,8 +82,15 @@ class Settings(BaseSettings):
 
     # --- Docker sandbox (Phase 3): untrusted generated code never runs on the host ---
     sandbox_image: str = "python:3.12-slim"
+    # Data Analyst runs need pandas/matplotlib; built by
+    # infra/docker/Dockerfile.data-sandbox (same hardening, richer image).
+    sandbox_data_image: str = "ai-workforce-data-sandbox:latest"
     sandbox_cpus: float = 1.0
     sandbox_memory_mb: int = 256
+    # pandas/matplotlib are heavier than stdlib scripts; the Data Analyst gets
+    # its own caps so a normal analytics run is not killed for memory.
+    sandbox_data_memory_mb: int = 1024
+    sandbox_data_timeout_seconds: float = 120.0
     sandbox_pids_limit: int = 64
     sandbox_timeout_seconds: float = 60.0
     # Per-stream stdout/stderr capture cap (bytes).
@@ -96,6 +111,30 @@ class Settings(BaseSettings):
     mcp_max_retries: int = 1
     # Filesystem server scope: reads/writes are rejected outside this root.
     mcp_filesystem_root: str = "data/workspace"
+    # db-readonly server: SQLite analytics database opened read-only (URI mode).
+    # The server also enforces PRAGMA query_only, SELECT/WITH-only statements,
+    # a single statement per call and a hard row cap.
+    mcp_db_path: str = "data/analytics.db"
+
+    # --- Data Analyst uploads (Phase 4) -------------------------------------
+    # Uploaded datasets are stored on disk by id and referenced from Postgres.
+    analytics_upload_dir: str = "data/datasets"
+    analytics_max_upload_mb: int = 25
+    analytics_max_datasets_per_workflow: int = 10
+
+    # --- Observability (Phase 4) --------------------------------------------
+    # Lightweight OTLP/JSON span export (no SDK dependency) plus optional
+    # Langfuse ingestion for LLM-specific traces. Both are no-ops when the
+    # corresponding endpoint/keys are unset.
+    otel_traces_enabled: bool = True
+    otel_exporter_otlp_endpoint: str | None = None
+    otel_service_name: str = "ai-workforce-platform"
+    langfuse_host: str = "https://cloud.langfuse.com"
+    langfuse_public_key: str | None = None
+    langfuse_secret_key: SecretStr | None = None
+    # Per-model USD prices per 1M tokens:
+    # {"openai/gpt-oss-120b": {"input": 0.15, "output": 0.60}}
+    llm_model_pricing: dict[str, Any] = {}
 
     # --- Authentication & RBAC (Phase 4) ------------------------------------
     # Auth is required on every endpoint in every environment (no bypass flag).
@@ -137,6 +176,9 @@ class Settings(BaseSettings):
         "jwt_secret",
         "bootstrap_admin_email",
         "bootstrap_admin_password",
+        "otel_exporter_otlp_endpoint",
+        "langfuse_public_key",
+        "langfuse_secret_key",
         mode="before",
     )
     @classmethod

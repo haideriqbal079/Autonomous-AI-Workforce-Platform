@@ -17,6 +17,8 @@ from typing import Protocol
 
 from app.agents.shared.base import LlmClientProtocol
 from app.core.logging import log_extra
+from app.core.pricing import compute_cost_usd
+from app.core.tracing import SpanTimer, new_trace_id
 from app.integrations.llm_gateway import LLMError, LLMResponse
 
 logger = logging.getLogger(__name__)
@@ -26,7 +28,12 @@ _ERROR_MAX_CHARS = 500
 
 @dataclass(frozen=True)
 class LlmCallRecord:
-    """One completed (or failed) LLM call, ready for the ``llm_calls`` table."""
+    """One completed (or failed) LLM call, ready for the ``llm_calls`` table.
+
+    ``cost_usd`` is computed from configured model pricing at tracking time;
+    ``None`` means "price not configured", never zero-by-default. Trace/span
+    ids let the UI walk a workflow trace down to this exact call.
+    """
 
     provider: str
     model: str
@@ -35,6 +42,10 @@ class LlmCallRecord:
     latency_ms: int
     status: str  # success | error
     error: str | None = None
+    cost_usd: float | None = None
+    trace_id: str | None = None
+    span_id: str | None = None
+    parent_span_id: str | None = None
 
     @property
     def total_tokens(self) -> int:
@@ -86,10 +97,15 @@ class TrackingGateway:
         gateway: LlmClientProtocol,
         sink: LlmCallSink,
         budget: BudgetTracker | None = None,
+        *,
+        trace_id: str | None = None,
+        parent_span_id: str | None = None,
     ) -> None:
         self._gateway = gateway
         self._sink = sink
         self._budget = budget
+        self._trace_id = trace_id or new_trace_id()
+        self._parent_span_id = parent_span_id
         self.calls: list[LlmCallRecord] = []
         self.provider = gateway.provider
         self.default_model = gateway.default_model
@@ -104,42 +120,86 @@ class TrackingGateway:
         json_mode: bool = False,
     ) -> LLMResponse:
         started = time.perf_counter()
-        try:
-            response = await self._gateway.complete(
-                messages,
-                model=model,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                json_mode=json_mode,
+        span_fields: dict[str, object] = {
+            "model": model or self.default_model,
+            "provider": self.provider,
+        }
+        with SpanTimer(
+            "llm.complete",
+            trace_id=self._trace_id,
+            parent_span_id=self._parent_span_id,
+            attributes=span_fields,
+        ) as span:
+            try:
+                response = await self._gateway.complete(
+                    messages,
+                    model=model,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    json_mode=json_mode,
+                )
+            except LLMError as exc:
+                span.attributes["status"] = "error"
+                await self._record(
+                    model or self.default_model,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    latency_ms=self._elapsed_ms(started),
+                    status="error",
+                    error=str(exc)[:_ERROR_MAX_CHARS],
+                    span_id=span.span_id,
+                )
+                raise
+            used_model = response.model or model or self.default_model
+            span.attributes.update(
+                {
+                    "status": "success",
+                    "model": used_model,
+                    "prompt_tokens": response.prompt_tokens,
+                    "completion_tokens": response.completion_tokens,
+                }
             )
-        except LLMError as exc:
             await self._record(
-                model or self.default_model,
-                prompt_tokens=0,
-                completion_tokens=0,
+                used_model,
+                prompt_tokens=response.prompt_tokens,
+                completion_tokens=response.completion_tokens,
                 latency_ms=self._elapsed_ms(started),
-                status="error",
-                error=str(exc)[:_ERROR_MAX_CHARS],
+                status="success",
+                error=None,
+                span_id=span.span_id,
             )
-            raise
-        await self._record(
-            response.model or model or self.default_model,
-            prompt_tokens=response.prompt_tokens,
-            completion_tokens=response.completion_tokens,
-            latency_ms=self._elapsed_ms(started),
-            status="success",
-            error=None,
-        )
-        if self._budget is not None:
-            self._budget.charge(response.prompt_tokens + response.completion_tokens)
-        return response
+            if self._budget is not None:
+                self._budget.charge(response.prompt_tokens + response.completion_tokens)
+            return response
 
     @staticmethod
     def _elapsed_ms(started: float) -> int:
         return int((time.perf_counter() - started) * 1000)
 
-    async def _record(self, model: str, **fields: object) -> None:
-        record = LlmCallRecord(provider=self.provider, model=model, **fields)  # type: ignore[arg-type]
+    async def _record(
+        self,
+        model: str,
+        *,
+        prompt_tokens: int,
+        completion_tokens: int,
+        latency_ms: int,
+        status: str,
+        error: str | None = None,
+        span_id: str | None = None,
+    ) -> None:
+        record = LlmCallRecord(
+            provider=self.provider,
+            model=model,
+            trace_id=self._trace_id,
+            parent_span_id=self._parent_span_id,
+            cost_usd=compute_cost_usd(model, prompt_tokens, completion_tokens),
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            latency_ms=latency_ms,
+            status=status,
+            error=error,
+            span_id=span_id,
+        )
         self.calls.append(record)
         try:
             await self._sink.record(record)

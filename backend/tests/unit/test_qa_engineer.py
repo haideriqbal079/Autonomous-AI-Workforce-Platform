@@ -391,7 +391,7 @@ class TestGraph:
         sandbox = FakeSandboxClient()
         report = (
             await build_qa_graph(_agent(FakeQaGateway(payload), sandbox=sandbox)).ainvoke(
-                _state()
+                _state(files=[SubmissionFile(name="hello.py", content=HELLO)])
             )
         )["report"]
         assert sandbox.specs == []  # nothing was executed
@@ -420,7 +420,7 @@ class TestGraph:
         sandbox = FakeSandboxClient()
         report = (
             await build_qa_graph(_agent(FakeQaGateway(payload), sandbox=sandbox)).ainvoke(
-                _state()
+                _state(files=[SubmissionFile(name="hello.py", content=HELLO)])
             )
         )["report"]
         assert report["rejected_commands"][0]["argv"] == [
@@ -523,7 +523,15 @@ class TestExecuteTask:
         payload = qa_responses()
         payload["plan"]["commands"] = []
         payload["plan"]["test_files"] = []
-        outcome = await _agent(FakeQaGateway(payload)).execute_task(_task(), _context())
+        outcome = await _agent(FakeQaGateway(payload)).execute_task(
+            _task(),
+            _context(
+                artifacts=[
+                    _code_artifact("hello.py", HELLO),
+                    _se_report_artifact(),
+                ]
+            ),
+        )
         assert outcome.artifacts[0].content["verdict"] == "blocked"
         assert outcome.summary == (
             "QA blocked: no executable tests were identified in the submission."

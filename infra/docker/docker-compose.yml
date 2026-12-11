@@ -2,7 +2,9 @@
 #
 # Usage (from the repository root):
 #   cp .env.example .env          # then edit values
-#   docker compose -f infra/docker/docker-compose.yml up --build
+#   docker compose --env-file .env -f infra/docker/docker-compose.yml up --build
+# (Compose reads .env from the project directory by default, which is
+# infra/docker; --env-file points interpolation at the repository-root .env.)
 #
 # The API runs Alembic migrations on startup; workers never migrate.
 
@@ -54,6 +56,22 @@ services:
       LOGIN_WINDOW_SECONDS: ${LOGIN_WINDOW_SECONDS:-300}
       BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
       BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+      # Phase 4: uploaded datasets + artifact files live on the shared data
+      # volume so the worker can read what the API accepted (and vice versa).
+      ARTIFACTS_DIR: ${ARTIFACTS_DIR:-data/artifacts}
+      ANALYTICS_UPLOAD_DIR: ${ANALYTICS_UPLOAD_DIR:-data/datasets}
+      ANALYTICS_MAX_UPLOAD_MB: ${ANALYTICS_MAX_UPLOAD_MB:-25}
+      ANALYTICS_MAX_DATASETS_PER_WORKFLOW: ${ANALYTICS_MAX_DATASETS_PER_WORKFLOW:-10}
+      # Observability exporters are no-ops when unset.
+      OTEL_TRACES_ENABLED: ${OTEL_TRACES_ENABLED:-true}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME:-ai-workforce-platform}
+      LANGFUSE_HOST: ${LANGFUSE_HOST:-https://cloud.langfuse.com}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+      LLM_MODEL_PRICING: ${LLM_MODEL_PRICING:-{}}
+    volumes:
+      - workforce-data:/app/data
     ports:
       - "8000:8000"
     depends_on:
@@ -73,10 +91,28 @@ services:
       REDIS_URL: redis://redis:6379/0
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-120b}
+      # Data Analyst image (pandas/matplotlib), built by the sandbox-data
+      # service below; the worker launches it through the host daemon.
+      SANDBOX_DATA_IMAGE: ${SANDBOX_DATA_IMAGE:-ai-workforce-data-sandbox:latest}
+      SANDBOX_DATA_MEMORY_MB: ${SANDBOX_DATA_MEMORY_MB:-1024}
+      SANDBOX_DATA_TIMEOUT_SECONDS: ${SANDBOX_DATA_TIMEOUT_SECONDS:-120}
+      # Shared data volume: artifacts and uploaded datasets.
+      ARTIFACTS_DIR: ${ARTIFACTS_DIR:-data/artifacts}
+      ANALYTICS_UPLOAD_DIR: ${ANALYTICS_UPLOAD_DIR:-data/datasets}
+      MCP_DB_PATH: ${MCP_DB_PATH:-data/analytics.db}
+      MCP_FILESYSTEM_ROOT: ${MCP_FILESYSTEM_ROOT:-data/workspace}
+      OTEL_TRACES_ENABLED: ${OTEL_TRACES_ENABLED:-true}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME:-ai-workforce-platform}
+      LANGFUSE_HOST: ${LANGFUSE_HOST:-https://cloud.langfuse.com}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+      LLM_MODEL_PRICING: ${LLM_MODEL_PRICING:-{}}
       # Sandbox defaults (see app/core/config.py); override only if needed:
       # SANDBOX_IMAGE: python:3.12-slim
       # SANDBOX_EXEC_POLICY: auto
     volumes:
+      - workforce-data:/app/data
       # Sandbox runner (Phase 3): the worker launches hardened containers for
       # untrusted generated code through the host Docker daemon. SECURITY:
       # this socket is a root-equivalent privileged surface — the worker is
@@ -89,6 +125,9 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      # Guarantees the Data Analyst sandbox image exists before work starts.
+      sandbox-data:
+        condition: service_completed_successfully
 
   frontend:
     build:
@@ -99,5 +138,18 @@ services:
     depends_on:
       - api
 
+  # Phase 4: build-only service that produces the hardened Data Analyst image
+  # (pandas/matplotlib, non-root). The worker launches this image through the
+  # host Docker daemon; it is never run directly by compose.
+  sandbox-data:
+    build:
+      context: ../..
+      dockerfile: infra/docker/Dockerfile.data-sandbox
+    image: ${SANDBOX_DATA_IMAGE:-ai-workforce-data-sandbox:latest}
+    # One-shot build target: `up` builds the image, then the container exits 0.
+    command: ["true"]
+    restart: "no"
+
 volumes:
   pgdata:
+  workforce-data:

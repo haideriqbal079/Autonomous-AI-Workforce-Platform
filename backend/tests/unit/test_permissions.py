@@ -44,7 +44,7 @@ def test_developer_builds_but_cannot_decide_or_administer() -> None:
     assert has_permission("developer", Permission.RESEARCH_RUN)
     assert not has_permission("developer", Permission.APPROVALS_DECIDE)
     assert not has_permission("developer", Permission.USERS_MANAGE)
-    assert not has_permission("developer", Permission.ANALYTICS_RUN)
+    assert has_permission("developer", Permission.ANALYTICS_RUN)
 
 
 def test_viewer_is_read_only() -> None:

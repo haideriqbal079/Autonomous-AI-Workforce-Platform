@@ -32,6 +32,7 @@ from app.db.repositories.research import ResearchRunRepository
 logger = logging.getLogger(__name__)
 
 NON_STARTED_STATUSES = ("pending", "ready")
+SUPERSEDED_STATUS = "superseded"
 
 
 class OrchestrationRepository:
@@ -80,7 +81,9 @@ class OrchestrationRepository:
         ``task_rows``: dicts with title/description/acceptance_criteria/
         assigned_agent/depends_on (UUIDs resolved by the caller). Pre-existing
         not-yet-started tasks are replaced (plan edits / replans); tasks that
-        already ran (done/failed/running) are kept.
+        already ran are kept for history but marked ``superseded`` from the
+        second revision on, so the current plan alone drives scheduling,
+        gates, and completion.
         """
         old = (
             (
@@ -96,6 +99,22 @@ class OrchestrationRepository:
         )
         for task in old:
             await self._session.delete(task)
+
+        if revision > 1:
+            previous = (
+                (
+                    await self._session.execute(
+                        select(Task).where(
+                            Task.workflow_id == workflow_id,
+                            Task.status.in_(("done", "failed")),
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for task in previous:
+                task.status = SUPERSEDED_STATUS
 
         artifact = Artifact(
             workflow_id=workflow_id,
@@ -233,6 +252,9 @@ class OrchestrationRepository:
             agent_run.error = error[:2000]
         if token_usage:
             agent_run.token_usage = token_usage
+            cost = token_usage.get("cost_usd")
+            if isinstance(cost, (int, float)):
+                agent_run.cost_usd = float(cost)
 
     async def create_task_artifact(
         self,
@@ -356,15 +378,21 @@ class OrchestrationRepository:
             for artifact in grouped.get(dep, [])
         ]
 
-    async def input_artifact_rows(self, task_id: UUID) -> list[Artifact]:
-        """Artifact rows produced by this task's dependencies' latest attempt
-        (in dependency order); the caller decides what to inline from each
-        row's ``path``."""
+    async def input_artifact_rows(self, task_id: UUID) -> list[tuple[UUID, Artifact]]:
+        """``(producing_task_id, artifact)`` for this task's dependencies'
+        latest attempt (in dependency order).
+
+        The producing task id is carried alongside the artifact so consumers
+        can stamp which implementation rounds they inspected (the ``artifacts``
+        table itself links to tasks through ``task_artifacts``).
+        """
         task = await self.get_task(task_id)
         if task is None or not task.depends_on:
             return []
         grouped = await self.output_artifacts_latest(list(task.depends_on))
-        return [artifact for dep in task.depends_on for artifact in grouped.get(dep, [])]
+        return [
+            (dep, artifact) for dep in task.depends_on for artifact in grouped.get(dep, [])
+        ]
 
     async def task_summaries_by_status(
         self, workflow_id: UUID

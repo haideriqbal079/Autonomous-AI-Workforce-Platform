@@ -43,6 +43,7 @@ from app.agents.orchestrator.scheduler import (
     DONE,
     FAILED,
     PENDING,
+    SUPERSEDED,
     TaskView,
 )
 
@@ -163,6 +164,9 @@ def evaluate_gates(
     for implementation in tasks:
         if implementation.assigned_agent != IMPLEMENTATION_AGENT:
             continue
+        if implementation.status == SUPERSEDED:
+            # Replaced by a newer plan revision: no gate applies to old work.
+            continue
         reviews = _gate_tasks(tasks, implementation, REVIEW_AGENT)
         verifications = _gate_tasks(tasks, implementation, VERIFICATION_AGENT)
         review_task = reviews[0] if len(reviews) == 1 else None
@@ -193,7 +197,9 @@ def _gate_tasks(
     return [
         task
         for task in tasks
-        if task.assigned_agent == agent and implementation.id in task.depends_on
+        if task.assigned_agent == agent
+        and task.status != SUPERSEDED
+        and implementation.id in task.depends_on
     ]
 
 
@@ -495,6 +501,7 @@ def feedback_for(
     for gate_task in tasks:
         if (
             gate_task.assigned_agent not in (REVIEW_AGENT, VERIFICATION_AGENT)
+            or gate_task.status == SUPERSEDED
             or implementation.id not in gate_task.depends_on
         ):
             continue

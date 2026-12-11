@@ -93,8 +93,10 @@ ROLE_PERMISSIONS: dict[str, frozenset[Permission]] = {
             Permission.RESEARCH_RUN,
             Permission.AGENTS_READ,
             Permission.ANALYTICS_READ,
+            Permission.ANALYTICS_RUN,
             Permission.AUDIT_READ,
             Permission.TRACES_READ,
+            Permission.METRICS_READ,
         }
     ),
     ROLE_VIEWER: frozenset(

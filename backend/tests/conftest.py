@@ -149,12 +149,16 @@ async def integration_services(postgres_container, redis_container):  # type: ig
     original = (settings.database_url, settings.redis_url)
     settings.database_url = postgres_container.get_connection_url(driver="asyncpg")
     settings.redis_url = f"redis://{redis_container.get_container_host_ip()}:{redis_container.get_exposed_port(6379)}/0"
+    from app.integrations.queue import close_queue, init_queue
+
     try:
         init_engine()
         init_redis()
+        await init_queue()
         run_migrations()
         yield
     finally:
+        await close_queue()
         await close_redis()
         await dispose_engine()
         settings.database_url, settings.redis_url = original

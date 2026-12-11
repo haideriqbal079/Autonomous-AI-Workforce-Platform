@@ -68,8 +68,9 @@ from app.agents.orchestrator.store import (
 )
 from app.agents.project_manager.graph import ProjectManagerAgent, ReplanInputs
 from app.agents.shared.base import BaseAgent
-from app.agents.shared.tasks import TaskArtifactView, TaskContext
+from app.agents.shared.tasks import DatasetView, TaskArtifactView, TaskContext
 from app.core.logging import log_extra
+from app.core.tracing import trace_id_for_workflow
 from app.integrations.events import (
     EVENT_GATE_BLOCKED,
     EVENT_GATE_PASSED,
@@ -109,7 +110,11 @@ async def plan_node(
     (artifact + task rows) BEFORE the gate: this node runs once per plan, so
     re-executed-on-resume gate code never re-persists a stale plan (user
     edits land as a new revision via the approvals service)."""
-    plan = await pm.plan(state["goal"], state.get("context", ""))
+    plan = await pm.plan(
+        state["goal"],
+        state.get("context", ""),
+        datasets=await store.datasets(),
+    )
     revision = await store.persist_plan(plan)
     return {"plan": plan, "plan_revision": revision}
 
@@ -133,6 +138,7 @@ async def plan_gate_node(
     )
     if not isinstance(decision, dict) or decision.get("decision") != "approved":
         return {"plan_rejected": True, "failure_note": _decision_reason(decision)}
+    await store.mark_running()
     return {}
 
 
@@ -194,6 +200,19 @@ async def execute_ready_node(
                     agent.gateway,
                     call_sink_factory(agent_run_id),
                     budget=budget,
+                    trace_id=trace_id_for_workflow(store.workflow_id),
+                )
+                task_datasets: list[DatasetView] = (
+                    [
+                        DatasetView(
+                            id=str(dataset.get("id") or ""),
+                            name=str(dataset.get("name") or ""),
+                            path=str(dataset.get("path") or ""),
+                        )
+                        for dataset in await store.datasets()
+                    ]
+                    if task.assigned_agent == "data_analyst"
+                    else []
                 )
                 outcome = await agent.with_tracking(tracking).execute_task(
                     task,
@@ -204,6 +223,10 @@ async def execute_ready_node(
                         revision=revision,
                         feedback=feedback,
                         prior_artifacts=prior_artifacts,
+                        datasets=task_datasets,
+                        workflow_id=str(store.workflow_id),
+                        task_id=str(task.id),
+                        agent_run_id=str(agent_run_id),
                     ),
                 )
                 await store.complete_task(
@@ -256,8 +279,14 @@ async def _revision_context(
     return max(1, completed), feedback, prior
 
 
-def _usage_dict(tracking: Any) -> dict[str, int]:
-    usage = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+def _usage_dict(tracking: Any) -> dict[str, Any]:
+    usage: dict[str, Any] = {
+        "calls": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "cost_usd": 0.0,
+    }
     for call in tracking.calls:
         if call.status != "success":
             continue
@@ -265,6 +294,7 @@ def _usage_dict(tracking: Any) -> dict[str, int]:
         usage["prompt_tokens"] += call.prompt_tokens
         usage["completion_tokens"] += call.completion_tokens
         usage["total_tokens"] += call.total_tokens
+        usage["cost_usd"] += float(call.cost_usd or 0.0)
     return usage
 
 
@@ -348,6 +378,7 @@ async def replan_node(
     plan = await pm.plan(
         state["goal"],
         state.get("context", ""),
+        datasets=await store.datasets(),
         replan=ReplanInputs(
             completed=summaries.get("done", []),
             failed=summaries.get("failed", []),

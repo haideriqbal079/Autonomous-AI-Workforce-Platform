@@ -336,6 +336,46 @@ def mixed_plan_payload(strategy: str = "Research in parallel with a build.") -> 
     return payload
 
 
+def data_analyst_responses() -> dict[str, dict[str, Any]]:
+    """Schema-valid canned output per Data Analyst node (``plan/code/report``)."""
+    return {
+        "plan": {
+            "approach": (
+                "Read sales.csv with pandas, sum revenue by region, write the "
+                "numbers to result.json and a bar chart."
+            ),
+            "language": "python",
+            "files": [{"path": "analysis.py", "purpose": "Computes revenue by region"}],
+            "entrypoint": "analysis.py",
+            "charts": [{"filename": "chart.png", "title": "Revenue by region", "kind": "bar"}],
+        },
+        "code": {
+            "files": [
+                {
+                    "path": "analysis.py",
+                    "content": (
+                        "import json\n"
+                        "import pandas as pd\n"
+                        "frame = pd.read_csv('sales.csv')\n"
+                        "by_region = frame.groupby('region')['revenue'].sum()\n"
+                        "json.dump({'headline': 'North leads', "
+                        "'metrics': {'north': float(by_region['north'])}}, "
+                        "open('result.json', 'w'))\n"
+                        "print(by_region)\n"
+                    ),
+                }
+            ],
+            "entrypoint": "analysis.py",
+        },
+        "report": {
+            "title": "Revenue by region",
+            "summary": "North leads revenue in the uploaded sales dataset.",
+            "methodology_notes": "pandas aggregation executed in the data sandbox.",
+            "limitations": ["Only the uploaded sample was analysed."],
+        },
+    }
+
+
 def software_responses() -> dict[str, dict[str, Any]]:
     """Schema-valid canned output per Software Engineer node (dispatched via
     the prompts' ``Node: <name>`` marker)."""
@@ -631,9 +671,15 @@ class FakeOrchestrationStore:
     semantics: plan revisions appended, not-yet-started tasks replaced on a
     replan, task status transitions with attempt tracking, one decision."""
 
-    def __init__(self, *, max_retries: int = 1) -> None:
+    def __init__(
+        self,
+        *,
+        max_retries: int = 1,
+        datasets: list[dict[str, Any]] | None = None,
+    ) -> None:
         self.workflow_id = uuid4()
         self.max_retries = max_retries
+        self.datasets_list = list(datasets or [])
         self.plans: list[TaskPlan] = []
         self.tasks: dict[str, dict[str, Any]] = {}  # plan key -> mutable state
         self.task_order: list[str] = []
@@ -686,7 +732,9 @@ class FakeOrchestrationStore:
         self._escalation_summary = failed_summary
         return uuid4()
 
-    async def get_resume_decision(self) -> dict[str, Any] | None:
+    async def get_resume_decision(
+        self, approval_id: str | None = None
+    ) -> dict[str, Any] | None:
         return self.decision
 
     async def reset_stale_running(self) -> int:
@@ -715,6 +763,9 @@ class FakeOrchestrationStore:
             for key in self.task_order
             for state in [self.tasks[key]]
         ]
+
+    async def datasets(self) -> list[dict[str, Any]]:
+        return list(self.datasets_list)
 
     async def input_summaries(self, task_id: UUID) -> list[tuple[str, str]]:
         summaries: list[tuple[str, str]] = []

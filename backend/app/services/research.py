@@ -28,6 +28,7 @@ from app.agents.shared.errors import AgentError
 from app.agents.shared.tracking import LlmCallRecord, TrackingGateway
 from app.core.logging import log_extra
 from app.core.permissions import Principal, can_access_owned
+from app.core.tracing import trace_id_for_workflow
 from app.db.models import AgentRun, Task, Workflow
 from app.db.repositories.projects import ProjectRepository
 from app.db.repositories.research import ResearchRunRepository
@@ -84,7 +85,9 @@ class ResearchService:
         workflow, task, agent_run = await self._create_run_chain(factory, data, principal)
         run_id = agent_run.id
         tracking = TrackingGateway(
-            base_agent.gateway, DbLlmCallSink(run_id, factory, workflow_id=workflow.id)
+            base_agent.gateway,
+            DbLlmCallSink(run_id, factory, workflow_id=workflow.id),
+            trace_id=trace_id_for_workflow(workflow.id),
         )
         # Same agent wiring, but every call now flows through tracking.
         run_agent = ResearchAnalystAgent(

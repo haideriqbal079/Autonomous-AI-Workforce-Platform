@@ -15,7 +15,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from app.agents.shared.tasks import validate_artifact_name
+from app.agents.shared.tasks import coerce_text, coerce_text_list, validate_artifact_name
 
 
 class CodeFileSpec(BaseModel):
@@ -23,6 +23,11 @@ class CodeFileSpec(BaseModel):
 
     path: str = Field(min_length=1)
     purpose: str = Field(min_length=1)
+
+    @field_validator("purpose", mode="before")
+    @classmethod
+    def _purpose_text(cls, value: object) -> object:
+        return coerce_text(value)
 
     @field_validator("path")
     @classmethod
@@ -90,3 +95,8 @@ class CodeReport(BaseModel):
     summary: str = Field(min_length=1)
     methodology_notes: str = Field(min_length=1)
     limitations: list[str] = Field(default_factory=list)
+
+    @field_validator("limitations", mode="before")
+    @classmethod
+    def _limitations_list(cls, value: object) -> object:
+        return coerce_text_list(value)

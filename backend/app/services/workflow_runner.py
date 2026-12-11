@@ -42,6 +42,7 @@ from app.agents.shared.errors import AgentError
 from app.agents.shared.tracking import BudgetTracker, TrackingGateway
 from app.core.config import get_settings
 from app.core.logging import log_extra
+from app.core.tracing import trace_id_for_workflow
 from app.db.repositories.orchestration import OrchestrationRepository
 from app.db.session import get_session_factory
 from app.integrations import locks
@@ -153,7 +154,10 @@ class WorkflowRunner:
         pm_agent = self._build_pm(agents["project_manager"])
 
         checkpointer: BaseCheckpointSaver[Any] = get_checkpointer()
-        config: RunnableConfig = {"configurable": {"thread_id": str(self._workflow_id)}}
+        config: RunnableConfig = {
+            "configurable": {"thread_id": str(self._workflow_id)},
+            "recursion_limit": settings.graph_recursion_limit,
+        }
 
         graph = build_supervisor_graph(
             pm=pm_agent,
@@ -170,8 +174,8 @@ class WorkflowRunner:
         snapshot = await graph.aget_state(config)
         if not snapshot.values and not snapshot.next:
             graph_input: OrchestratorState | Command[Any] | None = await self._initial_input()
-        elif snapshot.next:  # parked on an approval interrupt
-            decision = await store.get_resume_decision()
+        elif snapshot.interrupts:  # parked on an approval interrupt
+            decision = await store.get_resume_decision(_interrupt_approval_id(snapshot))
             if decision is None:
                 logger.info(
                     "workflow waits for a human decision; nothing to execute",
@@ -182,7 +186,7 @@ class WorkflowRunner:
             # Resuming for real: execution is in progress again.
             await store.mark_running()
         else:
-            graph_input = None  # continue from the last checkpoint
+            graph_input = None  # continue from the last checkpoint (crash recovery)
 
         try:
             async for event in graph.astream_events(graph_input, config, version="v2"):
@@ -261,15 +265,12 @@ class WorkflowRunner:
         from app.agents.shared.registry import get_agent_registry
 
         registry = get_agent_registry()
+        # Only the agents wired into this runner are required up front; the
+        # remaining specialists are resolved per task by _resolve_specialist,
+        # which reports the exact missing agent when a plan assigns it.
         missing = [
             name
-            for name in (
-                "project_manager",
-                "research_analyst",
-                "software_engineer",
-                "code_reviewer",
-                "qa_engineer",
-            )
+            for name in ("project_manager", "research_analyst")
             if name not in registry.names()
         ]
         if missing:
@@ -286,6 +287,7 @@ class WorkflowRunner:
             base.gateway,
             self._call_sink(None),
             budget=self._budget,
+            trace_id=trace_id_for_workflow(self._workflow_id),
         )
         return ProjectManagerAgent(tracking, model=base.model, temperature=base.temperature)
 
@@ -303,6 +305,16 @@ class WorkflowRunner:
             raise AgentError(
                 f"plan assigns agent {assigned_agent!r} which is not registered"
             ) from exc
+
+
+def _interrupt_approval_id(snapshot: Any) -> str | None:
+    """The approval id carried by the parked interrupt payload (gate nodes put
+    it there), so the resume decision is matched to the gate actually waiting."""
+    for item in getattr(snapshot, "interrupts", ()) or ():
+        value = getattr(item, "value", None)
+        if isinstance(value, dict) and value.get("approval_id"):
+            return str(value["approval_id"])
+    return None
 
 
 def _is_cancellation(exc: Exception) -> bool:

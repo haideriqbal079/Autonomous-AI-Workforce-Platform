@@ -1,13 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type UserRead } from "../../api/client";
+import { Button } from "../../components/ui/Button";
+import { Card } from "../../components/ui/Card";
+import { Select } from "../../components/ui/Select";
 
 const ROLES = ["admin", "manager", "developer", "viewer"] as const;
 
-/**
- * Administrator user management (``users:manage``). The server enforces every
- * rule (last active admin, no self-lockout, password policy); this view only
- * hides controls that would certainly fail and surfaces the server's message.
- */
 export default function UsersView({
   onBack,
   currentUserId,
@@ -18,21 +16,23 @@ export default function UsersView({
   const [users, setUsers] = useState<UserRead[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
 
+  // Create user form
   const [email, setEmail] = useState("");
-  const [role, setRole] = useState<string>("developer");
+  const [role, setRole] = useState("developer");
   const [password, setPassword] = useState("");
   const [creating, setCreating] = useState(false);
 
+  // Reset password form
   const [resetFor, setResetFor] = useState<string | null>(null);
   const [resetPassword, setResetPassword] = useState("");
 
   const refresh = useCallback(async () => {
     try {
+      setError(null);
       const list = await api.listUsers();
       setUsers(list.items);
-      setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load users");
     }
@@ -42,7 +42,8 @@ export default function UsersView({
     void refresh();
   }, [refresh]);
 
-  async function createUser(): Promise<void> {
+  async function createUser(event: React.FormEvent): Promise<void> {
+    event.preventDefault();
     if (!email.trim() || !password) return;
     setCreating(true);
     setError(null);
@@ -61,26 +62,28 @@ export default function UsersView({
     }
   }
 
-  async function updateUser(
-    user: UserRead,
-    patch: { role?: string; is_active?: boolean },
-  ): Promise<void> {
-    setBusyId(user.id);
+  async function updateUser(user: UserRead, patch: { role?: string; is_active?: boolean }): Promise<void> {
+    setBusyIds((prev) => new Set([...prev, user.id]));
     setError(null);
     setNotice(null);
     try {
       await api.updateUser(user.id, patch);
+      setNotice("User updated.");
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update user");
     } finally {
-      setBusyId(null);
+      setBusyIds((prev) => {
+        const next = new Set(prev);
+        next.delete(user.id);
+        return next;
+      });
     }
   }
 
   async function resetUserPassword(user: UserRead): Promise<void> {
     if (!resetPassword) return;
-    setBusyId(user.id);
+    setBusyIds((prev) => new Set([...prev, user.id]));
     setError(null);
     setNotice(null);
     try {
@@ -88,169 +91,208 @@ export default function UsersView({
       setResetFor(null);
       setResetPassword("");
       setNotice(`Password reset for ${user.email}.`);
+      await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to reset password");
     } finally {
-      setBusyId(null);
+      setBusyIds((prev) => {
+        const next = new Set(prev);
+        next.delete(user.id);
+        return next;
+      });
     }
   }
 
   return (
-    <main
-      style={{
-        fontFamily: "system-ui, sans-serif",
-        maxWidth: 900,
-        margin: "2rem auto",
-        padding: "0 1rem",
-      }}
-    >
-      <button type="button" onClick={onBack}>
-        ← Projects
-      </button>
+    <div className="max-w-4xl mx-auto">
+      <div className="flex items-start justify-between mb-6">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-50">User Management</h1>
+          <p className="text-slate-400">Manage platform users and access</p>
+        </div>
+        <Button onClick={onBack} variant="outline" size="sm">
+          ← Back
+        </Button>
+      </div>
 
-      {error && <p style={{ color: "crimson" }}>⚠ {error}</p>}
-      {notice && <p style={{ color: "green" }}>{notice}</p>}
+      {error && (
+        <div className="p-4 rounded-xl bg-red-900/20 border border-red-500/30 text-red-400 text-sm">
+          {error}
+        </div>
+      )}
+      {notice && (
+        <div className="p-4 rounded-xl bg-emerald-900/20 border border-emerald-500/30 text-emerald-400 text-sm">
+          {notice}
+        </div>
+      )}
 
-      <h1>Users</h1>
-      <p style={{ color: "#555" }}>
-        Roles: <strong>admin</strong> manages users and sees everything;{" "}
-        <strong>manager</strong> decides approvals; <strong>developer</strong> builds inside
-        projects they own; <strong>viewer</strong> is read-only.
-      </p>
+      {/* Create User */}
+      <Card>
+        <div className="p-6 border-b border-slate-800">
+          <h3 className="font-semibold text-slate-100">Create User</h3>
+        </div>
+        <div className="p-6">
+          <form onSubmit={createUser} className="grid grid-cols-1 md:grid-cols-4 gap-4">
+            <div className="flex flex-col">
+              <label className="text-xs font-semibold text-slate-400 uppercase tracking-tighter mb-1.5">
+                Email
+              </label>
+              <input
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="name@example.com"
+                className="px-3 py-2.5 bg-slate-800 border border-slate-700 rounded-xl text-slate-100 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
+                required
+              />
+            </div>
+            <div className="flex flex-col">
+              <label className="text-xs font-semibold text-slate-400 uppercase tracking-tighter mb-1.5">
+                Role
+              </label>
+              <Select
+                value={role}
+                onChange={(e) => setRole(e.target.value)}
+              >
+                {ROLES.map((r) => (
+                  <option key={r} value={r}>
+                    {r}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div className="flex flex-col">
+              <label className="text-xs font-semibold text-slate-400 uppercase tracking-tighter mb-1.5">
+                Password
+              </label>
+              <input
+                type="password"
+                autoComplete="new-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="••••••••••"
+                className="px-3 py-2.5 bg-slate-800 border border-slate-700 rounded-xl text-slate-100 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
+                required
+              />
+            </div>
+            <Button type="submit" loading={creating} disabled={creating || !email.trim() || !password} variant="gradient-primary" size="sm">
+              Create User
+            </Button>
+          </form>
+        </div>
+      </Card>
 
-      <section>
-        <h2>Create a user</h2>
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            void createUser();
-          }}
-        >
-          <input
-            type="email"
-            placeholder="email"
-            aria-label="Email"
-            value={email}
-            onChange={(event) => setEmail(event.target.value)}
-            required
-          />{" "}
-          <select
-            aria-label="Role"
-            value={role}
-            onChange={(event) => setRole(event.target.value)}
-          >
-            {ROLES.map((r) => (
-              <option key={r} value={r}>
-                {r}
-              </option>
-            ))}
-          </select>{" "}
-          <input
-            type="password"
-            placeholder="initial password"
-            aria-label="Initial password"
-            autoComplete="new-password"
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-            required
-          />{" "}
-          <button type="submit" disabled={creating || !email.trim() || !password}>
-            {creating ? "Creating…" : "Create"}
-          </button>
-        </form>
-      </section>
-
-      <section>
-        <h2>Accounts</h2>
-        {users === null ? (
-          <p>Loading users…</p>
-        ) : (
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.95em" }}>
-            <thead>
-              <tr style={{ textAlign: "left", borderBottom: "1px solid #ccc" }}>
-                <th>Email</th>
-                <th>Role</th>
-                <th>Status</th>
-                <th>Last login</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {users.map((user) => {
-                const isSelf = user.id === currentUserId;
-                const busy = busyId === user.id;
-                return (
-                  <tr key={user.id} style={{ borderBottom: "1px solid #eee" }}>
-                    <td>
-                      {user.email} {isSelf && <span style={{ color: "#666" }}>(you)</span>}
-                    </td>
-                    <td>
-                      <select
-                        aria-label={`Role for ${user.email}`}
-                        value={user.role}
-                        disabled={busy || isSelf}
-                        onChange={(event) => void updateUser(user, { role: event.target.value })}
-                      >
-                        {ROLES.map((r) => (
-                          <option key={r} value={r}>
-                            {r}
-                          </option>
-                        ))}
-                      </select>
-                    </td>
-                    <td style={{ color: user.is_active ? "green" : "crimson" }}>
-                      {user.is_active ? "active" : "inactive"}
-                    </td>
-                    <td>
-                      {user.last_login_at
-                        ? new Date(user.last_login_at).toLocaleString()
-                        : "never"}
-                    </td>
-                    <td>
-                      <button
-                        type="button"
-                        disabled={busy || isSelf}
-                        onClick={() => void updateUser(user, { is_active: !user.is_active })}
-                      >
-                        {user.is_active ? "Deactivate" : "Activate"}
-                      </button>{" "}
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => {
-                          setResetFor(resetFor === user.id ? null : user.id);
-                          setResetPassword("");
-                        }}
-                      >
-                        {resetFor === user.id ? "Cancel reset" : "Reset password"}
-                      </button>
-                      {resetFor === user.id && (
-                        <div style={{ marginTop: 4 }}>
-                          <input
-                            type="password"
-                            placeholder="new password"
-                            aria-label={`New password for ${user.email}`}
-                            autoComplete="new-password"
-                            value={resetPassword}
-                            onChange={(event) => setResetPassword(event.target.value)}
-                          />{" "}
-                          <button
-                            type="button"
-                            disabled={busy || !resetPassword}
-                            onClick={() => void resetUserPassword(user)}
-                          >
-                            Save
-                          </button>
-                        </div>
-                      )}
-                    </td>
+      {/* Users List */}
+      <Card>
+        <div className="p-6 border-b border-slate-800">
+          <h3 className="font-semibold text-slate-100">Accounts</h3>
+        </div>
+        <div className="p-6">
+          {users === null ? (
+            <div className="h-40 flex items-center justify-center text-slate-500">
+              Loading users…
+            </div>
+          ) : users.length === 0 ? (
+            <div className="text-center py-10 text-slate-500">
+              No users found.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="text-left">
+                    <th className="pb-3 text-xs font-bold text-slate-500 uppercase tracking-tighter">Email</th>
+                    <th className="pb-3 text-xs font-bold text-slate-500 uppercase tracking-tighter">Role</th>
+                    <th className="pb-3 text-xs font-bold text-slate-500 uppercase tracking-tighter">Status</th>
+                    <th className="pb-3 text-xs font-bold text-slate-500 uppercase tracking-tighter">Last Login</th>
+                    <th className="pb-3 text-right text-xs font-bold text-slate-500 uppercase tracking-tighter">Actions</th>
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        )}
-      </section>
-    </main>
+                </thead>
+                <tbody className="divide-y divide-slate-800">
+                  {users.map((user) => {
+                    const isSelf = user.id === currentUserId;
+                    const busy = busyIds.has(user.id);
+                    return (
+                      <tr key={user.id} className="hover:bg-slate-800/30 transition-colors">
+                        <td className="py-3">
+                          <div className="text-sm text-slate-200">{user.email}</div>
+                          {isSelf && <span className="text-[10px] text-indigo-400 font-bold ml-1">(you)</span>}
+                        </td>
+                        <td className="py-3">
+                          <Select
+                            value={user.role}
+                            onChange={(e) => void updateUser(user, { role: e.target.value })}
+                            disabled={busy || isSelf}
+                          >
+                            {ROLES.map((r) => (
+                              <option key={r} value={r}>
+                                {r}
+                              </option>
+                            ))}
+                          </Select>
+                        </td>
+                        <td className="py-3">
+                          <span className={`text-xs font-medium ${user.is_active ? "text-emerald-400" : "text-red-400"}`}>
+                            {user.is_active ? "Active" : "Inactive"}
+                          </span>
+                        </td>
+                        <td className="py-3 text-xs text-slate-500">
+                          {user.last_login_at ? new Date(user.last_login_at).toLocaleString() : "Never"}
+                        </td>
+                        <td className="py-3 text-right">
+                          <div className="flex items-center gap-1">
+                            <button
+                              disabled={busy || isSelf}
+                              onClick={() => void updateUser(user, { is_active: !user.is_active })}
+                              className="px-2 py-1.5 rounded text-[10px] font-medium transition-colors"
+                              style={{
+                                backgroundColor: user.is_active ? "rgba(239, 68, 68, 0.2)" : "rgba(16, 185, 129, 0.2)",
+                                color: user.is_active ? "var(--color-red-400)" : "var(--color-emerald-400)",
+                              }}
+                            >
+                              {user.is_active ? "Deactivate" : "Activate"}
+                            </button>
+                            <button
+                              disabled={busy}
+                              onClick={() => {
+                                setResetFor(resetFor === user.id ? null : user.id);
+                                setResetPassword("");
+                              }}
+                              className="px-2 py-1.5 rounded text-[10px] font-medium text-slate-400 hover:text-white hover:bg-slate-700 transition-colors"
+                            >
+                              {resetFor === user.id ? "Cancel Reset" : "Reset Password"}
+                            </button>
+                            {resetFor === user.id && (
+                              <div className="flex items-center gap-2 mt-2">
+                                <input
+                                  type="password"
+                                  placeholder="New password"
+                                  autoComplete="new-password"
+                                  value={resetPassword}
+                                  onChange={(e) => setResetPassword(e.target.value)}
+                                  className="px-2 py-1.5 bg-slate-800 border border-slate-700 rounded text-sm text-slate-100 w-24"
+                                />
+                                <button
+                                  disabled={busy || !resetPassword}
+                                  onClick={() => void resetUserPassword(user)}
+                                  className="px-3 py-1.5 rounded bg-indigo-600 text-white text-[10px] font-medium hover:bg-indigo-500 transition-colors disabled:opacity-50"
+                                >
+                                  Save
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </Card>
+    </div>
   );
 }
+

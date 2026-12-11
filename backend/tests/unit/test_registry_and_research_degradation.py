@@ -69,6 +69,7 @@ def test_init_agents_builds_agents_with_valid_config() -> None:
         reg = registry_module.init_agents()
         assert reg.names() == [
             "code_reviewer",
+            "data_analyst",
             "project_manager",
             "qa_engineer",
             "research_analyst",

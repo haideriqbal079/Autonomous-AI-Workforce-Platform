@@ -26,7 +26,11 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from app.agents.shared.tasks import validate_artifact_name
+from app.agents.shared.tasks import (
+    coerce_argv,
+    coerce_text_list,
+    validate_artifact_name,
+)
 
 QaVerdict = Literal["passed", "failed", "blocked"]
 CriterionStatus = Literal["covered", "partial", "not_covered"]
@@ -70,6 +74,11 @@ class VerificationCommand(BaseModel):
     argv: list[str] = Field(min_length=1, max_length=MAX_ARGV)
     purpose: str = Field(min_length=1, max_length=500)
 
+    @field_validator("argv", mode="before")
+    @classmethod
+    def _argv_list(cls, value: object) -> object:
+        return coerce_argv(value)
+
     @field_validator("argv")
     @classmethod
     def _sandbox_safe(cls, value: list[str]) -> list[str]:
@@ -104,6 +113,11 @@ class TestPlan(BaseModel):
     test_files: list[str] = Field(default_factory=list, max_length=10)
     commands: list[VerificationCommand] = Field(default_factory=list, max_length=MAX_COMMANDS)
 
+    @field_validator("test_files", mode="before")
+    @classmethod
+    def _test_files_list(cls, value: object) -> object:
+        return coerce_text_list(value)
+
 
 class CriterionCoverage(BaseModel):
     """How one acceptance criterion was (not) verified by the executed runs."""
@@ -123,6 +137,11 @@ class QaNarrative(BaseModel):
     )
     recommendations: list[str] = Field(default_factory=list, max_length=10)
     residual_risks: list[str] = Field(default_factory=list, max_length=10)
+
+    @field_validator("recommendations", "residual_risks", mode="before")
+    @classmethod
+    def _text_lists(cls, value: object) -> object:
+        return coerce_text_list(value)
 
 
 def summarize_tests(executions: Sequence[dict[str, Any]]) -> dict[str, Any]:

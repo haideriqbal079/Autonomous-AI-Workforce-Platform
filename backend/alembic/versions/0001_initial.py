@@ -56,7 +56,14 @@ def downgrade() -> None:
     bind = op.get_bind()
     # Drop in reverse dependency order; indexes drop with their tables.
     # use_alter constraints go first (they may reference either table).
+    # ``if_exists`` keeps this downgrade safe when a later revision has
+    # already removed objects that the current ORM metadata still declares
+    # (e.g. 0007 drops ``datasets`` before this revision runs).
+    inspector = sa.inspect(bind)
+    existing_tables = set(inspector.get_table_names())
     for constraint in _use_alter_constraints(Base.metadata):
-        bind.execute(sa.schema.DropConstraint(constraint))
+        if constraint.table.name in existing_tables:
+            bind.execute(sa.schema.DropConstraint(constraint, if_exists=True))
     for table in reversed(Base.metadata.sorted_tables):
-        bind.execute(sa.schema.DropTable(table))
+        if table.name in existing_tables:
+            bind.execute(sa.schema.DropTable(table, if_exists=True))

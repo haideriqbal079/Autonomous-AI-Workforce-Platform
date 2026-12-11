@@ -36,6 +36,7 @@ from app.agents.qa_engineer.schemas import (
     QaNarrative,
     SubmissionFile,
     TestPlan,
+    VerificationCommand,
     align_coverage,
     derive_verdict,
     summarize_tests,
@@ -184,7 +185,23 @@ async def execute_node(state: QaState, agent: Any) -> StateUpdate:
 
     assert isinstance(agent, QaEngineerAgent)
     plan = state["plan"]
-    if not plan.commands:
+
+    # If the LLM plan produced no commands, generate fallback commands to run
+    # the submission's Python files directly. This ensures QA always attempts
+    # verification when code is present, rather than reporting "blocked" with
+    # zero executions.
+    commands = list(plan.commands)
+    if not commands:
+        for file in state["files"]:
+            if file.name.startswith("test_") or file.name.endswith("_test.py"):
+                commands.append(
+                    VerificationCommand(
+                        argv=["python", file.name],
+                        purpose=f"Run {file.name}",
+                    )
+                )
+
+    if not commands:
         return {"executions": [], "infrastructure_errors": []}
 
     executions: list[dict[str, Any]] = []
@@ -193,7 +210,7 @@ async def execute_node(state: QaState, agent: Any) -> StateUpdate:
         workspace = Path(tmp)
         for file in state["files"]:
             (workspace / file.name).write_text(file.content, encoding="utf-8")
-        for command in plan.commands:
+        for command in commands:
             argv = list(command.argv)
             try:
                 result = await agent.sandbox.run(

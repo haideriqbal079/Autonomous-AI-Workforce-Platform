@@ -22,7 +22,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from app.agents.shared.tasks import validate_artifact_name
+from app.agents.shared.tasks import coerce_text_list, validate_artifact_name
 
 FindingCategory = Literal["correctness", "security", "maintainability", "quality"]
 FindingSeverity = Literal["blocking", "non_blocking"]
@@ -67,6 +67,11 @@ class ReviewAnalysis(BaseModel):
     findings: list[ReviewFinding] = Field(default_factory=list, max_length=MAX_FINDINGS)
     notes: list[str] = Field(default_factory=list, max_length=10)
 
+    @field_validator("notes", mode="before")
+    @classmethod
+    def _notes_list(cls, value: object) -> object:
+        return coerce_text_list(value)
+
 
 class ReviewNarrative(BaseModel):
     """Node 2 output: the narrative frame. The verdict stays out of the model's
@@ -75,6 +80,11 @@ class ReviewNarrative(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     summary: str = Field(min_length=1)
     residual_risks: list[str] = Field(default_factory=list, max_length=10)
+
+    @field_validator("residual_risks", mode="before")
+    @classmethod
+    def _risks_list(cls, value: object) -> object:
+        return coerce_text_list(value)
 
 
 def verdict_for(findings: Sequence[ReviewFinding]) -> ReviewVerdict:

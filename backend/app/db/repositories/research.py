@@ -14,7 +14,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.shared.tracking import LlmCallRecord
 from app.core.logging import log_extra
-from app.db.models import AgentRun, Artifact, AuditLog, LlmCall, Task, TaskArtifact, Workflow
+from app.core.tracing import trace_id_for_workflow
+from app.db.models import (
+    AgentRun,
+    Artifact,
+    AuditLog,
+    Dataset,
+    LlmCall,
+    Task,
+    TaskArtifact,
+    Workflow,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +102,13 @@ class ResearchRunRepository:
         self, workflow_id: UUID | None, actor: str, event_type: str, payload: dict[str, Any]
     ) -> AuditLog:
         audit = AuditLog(
-            workflow_id=workflow_id, actor=actor, event_type=event_type, payload=payload
+            workflow_id=workflow_id,
+            actor=actor,
+            event_type=event_type,
+            payload=payload,
+            # Every workflow event belongs to that workflow's deterministic
+            # trace; security events (no workflow) stay untraced.
+            trace_id=trace_id_for_workflow(workflow_id) if workflow_id else None,
         )
         self._session.add(audit)
         await self._session.flush()
@@ -105,6 +121,17 @@ class ResearchRunRepository:
             .order_by(AuditLog.created_at, AuditLog.id)
         )
         return list(result.scalars())
+
+    async def get_artifact(self, workflow_id: UUID, artifact_id: UUID) -> Artifact | None:
+        """One artifact scoped to its workflow (prevents cross-workflow reads)."""
+        result = await self._session.execute(
+            select(Artifact).where(
+                Artifact.id == artifact_id,
+                Artifact.workflow_id == workflow_id,
+            )
+        )
+        artifact: Artifact | None = result.scalar_one_or_none()
+        return artifact
 
     async def get_workflow_detail(self, workflow_id: UUID) -> dict[str, Any] | None:
         """Everything the detail endpoint renders, in one query round."""
@@ -137,15 +164,25 @@ class ResearchRunRepository:
                 )
             ).scalars()
         )
+        datasets = list(
+            (
+                await self._session.execute(
+                    select(Dataset)
+                    .where(Dataset.workflow_id == workflow_id)
+                    .order_by(Dataset.created_at, Dataset.name)
+                )
+            ).scalars()
+        )
         plan_artifact = next(
             (artifact for artifact in reversed(artifacts) if artifact.kind == "plan"), None
         )
-        calls, prompt_tokens, completion_tokens = (
+        calls, prompt_tokens, completion_tokens, cost_usd = (
             await self._session.execute(
                 select(
                     func.count(LlmCall.id),
                     func.coalesce(func.sum(LlmCall.prompt_tokens), 0),
                     func.coalesce(func.sum(LlmCall.completion_tokens), 0),
+                    func.coalesce(func.sum(LlmCall.cost_usd), 0),
                 ).where(
                     # Workflow-level attribution covers task calls AND
                     # planning-time calls (no agent run) alike.
@@ -159,12 +196,14 @@ class ResearchRunRepository:
             "tasks": tasks,
             "agent_runs": agent_runs,
             "artifacts": artifacts,
+            "datasets": datasets,
             "plan_artifact": plan_artifact,
             "usage": {
                 "calls": int(calls),
                 "prompt_tokens": int(prompt_tokens),
                 "completion_tokens": int(completion_tokens),
                 "total_tokens": int(prompt_tokens) + int(completion_tokens),
+                "cost_usd": float(cost_usd or 0.0),
             },
         }
 
@@ -194,9 +233,14 @@ class ResearchRunRepository:
                 model=record.model,
                 prompt_tokens=record.prompt_tokens,
                 completion_tokens=record.completion_tokens,
+                cost_usd=record.cost_usd,
                 latency_ms=record.latency_ms,
                 status=record.status,
                 error=record.error,
+                trace_id=record.trace_id
+                or (trace_id_for_workflow(workflow_id) if workflow_id else None),
+                span_id=record.span_id,
+                parent_span_id=record.parent_span_id,
             )
         )
 
@@ -246,6 +290,7 @@ class ResearchRunRepository:
             actor="research_analyst",
             event_type=event,
             payload=audit_payload or {},
+            trace_id=trace_id_for_workflow(workflow.id),
         )
         self._session.add(audit)
         await self._session.flush()

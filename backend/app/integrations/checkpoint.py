@@ -56,6 +56,7 @@ async def init_checkpointer(*, serde: JsonPlusSerializer | None = None) -> Async
             min_size=1,
             max_size=5,
             open=False,
+            kwargs={"autocommit": True},
         )
         await _pool.open()
         _saver = AsyncPostgresSaver(_pool, serde=serde)

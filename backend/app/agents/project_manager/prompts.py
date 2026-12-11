@@ -8,6 +8,9 @@ for logging and the faked LLM in tests).
 
 from __future__ import annotations
 
+import json
+from typing import Any
+
 SYSTEM_PROMPT = """\
 You are the AI Project Manager agent of an enterprise multi-agent platform.
 You decompose a user goal into a task DAG for specialist agents, as strict
@@ -38,9 +41,13 @@ AVAILABLE_SPECIALISTS_TEXT = (
     "research_analyst (web-style research, analysis and synthesis with "
     "citations; produces a structured report),\n"
     "software_engineer (writes and executes small stdlib-only Python programs "
-    "in a secure sandbox; produces code files and an execution report — every "
+    "in a secure sandbox; produces code files and an execution report - every "
     "such task needs one code_reviewer and one qa_engineer task depending on "
     "it),\n"
+    "data_analyst (analyses the datasets attached to the workflow and the "
+    "project's read-only analytics database with pandas/matplotlib in a secure "
+    "sandbox; produces result data, charts and an analysis report - tasks "
+    "receive the uploaded CSV files automatically),\n"
     "code_reviewer (independently reviews code produced by software_engineer "
     "for correctness, security, maintainability and quality; produces a "
     "review verdict with blocking and non-blocking findings — it must depend "
@@ -56,7 +63,23 @@ AVAILABLE_SPECIALISTS_TEXT = (
 )
 
 
-def plan_prompt(goal: str, supplied_context: str) -> str:
+def _datasets_block(datasets: list[dict[str, Any]] | tuple[dict[str, Any], ...]) -> str:
+    if not datasets:
+        return "Attached datasets: none."
+    return (
+        "Attached datasets (available to data_analyst tasks automatically): "
+        + json.dumps(
+            [{"id": dataset.get("id"), "name": dataset.get("name")} for dataset in datasets],
+            ensure_ascii=False,
+        )
+    )
+
+
+def plan_prompt(
+    goal: str,
+    supplied_context: str,
+    datasets: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+) -> str:
     context_block = (
         f"Supplied context (user-provided):\n{supplied_context}"
         if supplied_context.strip()
@@ -71,6 +94,12 @@ User goal:
 {goal}
 
 {context_block}
+
+{_datasets_block(datasets)}
+
+When datasets are attached and the goal asks for analysis, metrics or charts,
+assign that work to data_analyst. Do not claim the datasets in a research or
+software task.
 
 Produce a JSON object with these keys:
 - "strategy": the overall approach in 2-4 sentences
@@ -93,6 +122,7 @@ def replan_prompt(
     failed_json: str,
     pending_json: str,
     error_feedback: str,
+    datasets: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
 ) -> str:
     """Replan after terminal task failures: cover only the remaining work."""
     return f"""\
@@ -103,6 +133,8 @@ Available specialist agents: {AVAILABLE_SPECIALISTS_TEXT}
 
 User goal:
 {goal}
+
+{_datasets_block(datasets)}
 
 Completed tasks (done; do NOT include):
 {completed_json}

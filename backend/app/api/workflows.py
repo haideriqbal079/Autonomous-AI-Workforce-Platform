@@ -23,14 +23,20 @@ from app.core.permissions import Permission
 from app.integrations.events import TERMINAL_EVENTS, event_channel
 from app.integrations.queue import QueueNotAvailableError
 from app.integrations.redis import get_redis
+from app.schemas.observability import WorkflowTrace
 from app.schemas.workflow import (
+    ArtifactContentResponse,
     ArtifactDiffResponse,
     WorkflowCreatedResponse,
     WorkflowCreateRequest,
     WorkflowDetailResponse,
 )
 from app.services.artifact_diff import build_artifact_diff
+from app.services.datasets import DatasetAttachError
+from app.services.observability import ObservabilityService
 from app.services.workflows import (
+    ArtifactNotFoundError,
+    ArtifactUnreadableError,
     ProjectNotFoundError,
     WorkflowNotFoundError,
     WorkflowNotResumableError,
@@ -57,6 +63,10 @@ async def create_workflow(
         return await WorkflowService().create_workflow(data, principal=principal)
     except ProjectNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except DatasetAttachError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
     except QueueNotAvailableError:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -76,6 +86,44 @@ async def get_workflow(
         return await WorkflowService().get_workflow(workflow_id, principal=principal)
     except WorkflowNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.get(
+    "/{workflow_id}/trace",
+    response_model=WorkflowTrace,
+    dependencies=[Depends(require_permission(Permission.TRACES_READ))],
+)
+async def get_workflow_trace(
+    workflow_id: UUID, principal: PrincipalDep
+) -> WorkflowTrace:
+    """Every persisted LLM call, tool call and audit event for this workflow."""
+    try:
+        return await ObservabilityService().workflow_trace(
+            workflow_id, principal=principal
+        )
+    except WorkflowNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.get(
+    "/{workflow_id}/artifacts/{artifact_id}",
+    response_model=ArtifactContentResponse,
+    dependencies=[Depends(require_permission(Permission.WORKFLOWS_READ))],
+)
+async def get_artifact_content(
+    workflow_id: UUID, artifact_id: UUID, principal: PrincipalDep
+) -> ArtifactContentResponse:
+    """Serve one artifact payload (charts/reports/code) to the detail view."""
+    try:
+        return await WorkflowService().get_artifact_content(
+            workflow_id, artifact_id, principal=principal
+        )
+    except WorkflowNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ArtifactNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ArtifactUnreadableError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
 @router.get(

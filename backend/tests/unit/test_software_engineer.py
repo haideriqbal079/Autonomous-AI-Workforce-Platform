@@ -75,6 +75,14 @@ class TestSchemas:
                 entrypoint="main.py",
             )
 
+    def test_tolerates_list_purpose_from_model(self) -> None:
+        plan = CodePlan(
+            approach="a",
+            files=[{"path": "main.py", "purpose": ["validate", "normalize"]}],
+            entrypoint="main.py",
+        )
+        assert plan.files[0].purpose == "validate; normalize"
+
 
 class TestGraph:
     async def test_happy_path_runs_generated_code_in_sandbox(self) -> None:

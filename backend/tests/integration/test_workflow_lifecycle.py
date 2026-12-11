@@ -282,7 +282,9 @@ async def test_repeated_failures_escalate_and_decision_decides_outcome(
     assert detail.status == "failed"
     assert any(task.status == "failed" for task in detail.tasks)
     events = await _audit_events(workflow_id)
-    assert events[-1][0] == "research_failed"
+    # Node-completion events also land in the audit trail after the failure is
+    # recorded, so assert presence rather than last-row ordering.
+    assert any(event_type == "research_failed" for event_type, _ in events)
 
 
 async def test_edited_plan_is_validated_and_replaces_pending_tasks(

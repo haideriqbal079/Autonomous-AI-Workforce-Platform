@@ -12,6 +12,7 @@ generically by the orchestration store.
 from __future__ import annotations
 
 import json
+import shlex
 from collections.abc import Sequence
 from typing import Any, Literal, TypedDict
 
@@ -34,6 +35,32 @@ def validate_artifact_name(value: str) -> str:
     draft/file schemas: one flat file per artifact, no directories)."""
     if value != value.strip() or "/" in value or "\\" in value or value in (".", ".."):
         raise ValueError("artifact name must be a plain file name (no separators)")
+    return value
+
+
+def coerce_text(value: Any) -> Any:
+    """Accept a list of sentences where the schema types a single string.
+
+    Models occasionally narrate a string field as a bullet list; joining it
+    keeps the content instead of failing the whole structured response.
+    """
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return "; ".join(item.strip() for item in value if item.strip())
+    return value
+
+
+def coerce_text_list(value: Any) -> Any:
+    """Accept a single string where the schema types ``list[str]``."""
+    if isinstance(value, str):
+        text = value.strip()
+        return [text] if text else []
+    return value
+
+
+def coerce_argv(value: Any) -> Any:
+    """Accept a shell-ish command string where the schema types ``list[str]``."""
+    if isinstance(value, str) and value.strip():
+        return shlex.split(value, posix=True)
     return value
 
 
@@ -63,6 +90,19 @@ class TaskArtifactView(TypedDict, total=False):
     content: Any
 
 
+class DatasetView(TypedDict, total=False):
+    """One uploaded CSV attached to the workflow (worker-facing reference).
+
+    ``path`` is the server-side storage path; it is never included in prompts
+    (only ``name``/``id`` are), and the file is copied into the sandbox
+    workspace by the Data Analyst under its plain name.
+    """
+
+    id: str
+    name: str
+    path: str
+
+
 class TaskContext(TypedDict, total=False):
     """What a dispatched specialist receives for one task attempt.
 
@@ -75,6 +115,10 @@ class TaskContext(TypedDict, total=False):
     asked for changes: the bounded findings that triggered the revision and
     the implementation's own latest outputs, so the specialist revises the
     current work instead of starting over.
+
+    ``datasets`` are the workflow's attached CSVs (Data Analyst tasks only);
+    ``workflow_id``/``task_id``/``agent_run_id`` scope tool-call auditing and
+    observability to the exact attempt.
     """
 
     instruction: str
@@ -83,6 +127,10 @@ class TaskContext(TypedDict, total=False):
     revision: int
     feedback: list[dict[str, Any]]
     prior_artifacts: list[TaskArtifactView]
+    datasets: list[DatasetView]
+    workflow_id: str
+    task_id: str
+    agent_run_id: str
 
 
 def implementation_rounds(

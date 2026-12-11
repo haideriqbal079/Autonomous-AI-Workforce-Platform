@@ -406,6 +406,14 @@ def _default_configs(settings: Settings) -> dict[str, McpServerConfig]:
             timeout_seconds=settings.mcp_timeout_seconds,
             max_retries=settings.mcp_max_retries,
         ),
+        "db-readonly": McpServerConfig(
+            name="db-readonly",
+            command=python,
+            args=("-m", "app.mcp_servers.db_readonly"),
+            env={"MCP_DB_PATH": settings.mcp_db_path},
+            timeout_seconds=settings.mcp_timeout_seconds,
+            max_retries=settings.mcp_max_retries,
+        ),
     }
 
 

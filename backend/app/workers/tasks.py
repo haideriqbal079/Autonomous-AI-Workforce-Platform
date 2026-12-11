@@ -9,9 +9,17 @@ the lock TTL bounds takeover time, and a workflow parked on a human approval
 stays parked until the approvals API enqueues ``resume_workflow``.
 """
 
+import asyncio
 import logging
+import sys
 from typing import Any
 from uuid import UUID
+
+# Windows: psycopg's async pool (LangGraph checkpointer) cannot run on the
+# default ProactorEventLoop; use the selector loop so the worker can connect
+# to Postgres. Linux/Docker uses the selector loop by default and is unaffected.
+if sys.platform == "win32":  # pragma: no cover
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 from sqlalchemy import text
 

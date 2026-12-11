@@ -16,6 +16,10 @@ FAILED = "failed"
 PENDING = "pending"
 READY = "ready"
 RUNNING = "running"
+# Replaced by a newer plan revision (replan / edited plan): historical only.
+SUPERSEDED = "superseded"
+
+TERMINAL_STATUSES = (DONE, FAILED, SUPERSEDED)
 
 
 @dataclass(frozen=True)
@@ -44,8 +48,8 @@ def ready_tasks(tasks: Sequence[TaskView]) -> list[TaskView]:
 
 
 def unfinished_tasks(tasks: Sequence[TaskView]) -> list[TaskView]:
-    """Tasks not in a terminal state (done/failed)."""
-    return [task for task in tasks if task.status not in (DONE, FAILED)]
+    """Tasks not in a terminal state (done/failed/superseded)."""
+    return [task for task in tasks if task.status not in TERMINAL_STATUSES]
 
 
 def terminally_failed(tasks: Sequence[TaskView]) -> list[TaskView]:
@@ -53,8 +57,10 @@ def terminally_failed(tasks: Sequence[TaskView]) -> list[TaskView]:
 
 
 def all_done(tasks: Sequence[TaskView]) -> bool:
-    """Every task reached a terminal state and none failed (workflow done)."""
-    return bool(tasks) and all(task.status == DONE for task in tasks)
+    """Every current task reached ``done`` (superseded rows are history from a
+    replaced plan revision and never block completion)."""
+    current = [task for task in tasks if task.status != SUPERSEDED]
+    return bool(current) and all(task.status == DONE for task in current)
 
 
 def can_retry(task: TaskView) -> bool:

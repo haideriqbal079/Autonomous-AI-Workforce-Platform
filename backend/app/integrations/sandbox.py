@@ -6,8 +6,8 @@ fresh, hardened container (docs/ARCHITECTURE.md §2/§6, docs/TOOLS_AND_MCP.md):
 - pinned image (config; default ``python:3.12-slim``), pulled on demand
 - no network: ``network_mode="none"``
 - read-only root filesystem + size-capped ``tmpfs`` ``/tmp``; only the
-  per-execution workspace directory is bind-mounted (rw so generated code can
-  write outputs — scoped to that one directory)
+  per-execution workspace directory is available writable (rw so generated
+  code can write outputs — scoped to that one directory)
 - non-root user (``65534:65534``), all capabilities dropped,
   ``no-new-privileges``
 - CPU quota, memory cap, pids limit, wall-clock timeout (forced SIGKILL)
@@ -19,19 +19,29 @@ fresh, hardened container (docs/ARCHITECTURE.md §2/§6, docs/TOOLS_AND_MCP.md):
 Agents only ever see ``SandboxClient.run(spec) -> SandboxResult``; the docker
 SDK is imported lazily inside this module so nothing else imports it, and the
 client itself is injectable for tests (``client_factory``).
+
+Workspace transport has two modes. When the worker runs on the host (local
+development), the workspace is bind-mounted into the container. When the worker
+itself runs in a container (``docker compose``), a bind source is resolved by
+the *host* daemon, not inside the worker — so the workspace is copied into a
+size-capped container ``tmpfs`` and the outputs are copied back instead. This
+keeps Docker-out-of-Docker working without exposing host paths.
 """
 
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
 import os
 import stat
+import tarfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
+from uuid import uuid4
 
 from app.core.config import get_settings
 from app.core.logging import log_extra
@@ -40,6 +50,40 @@ logger = logging.getLogger(__name__)
 
 WORKSPACE_MOUNT_POINT = "/workspace"
 SANDBOX_USER = "65534:65534"  # nobody:nogroup inside the container
+
+
+def _runs_inside_container() -> bool:
+    """True when this process is containerised (Docker-out-of-Docker).
+
+    An explicit ``SANDBOX_WORKSPACE_TRANSPORT=archive|bind`` override exists for
+    unusual runtimes; the default is detection via Docker's marker file.
+    """
+    override = os.environ.get("SANDBOX_WORKSPACE_TRANSPORT", "").strip().lower()
+    if override in {"archive", "bind"}:
+        return override == "archive"
+    return Path("/.dockerenv").exists()
+
+
+def _workspace_archive(workspace: Path) -> io.BytesIO | None:
+    """Pack a workspace for ``put_archive`` (files owned by the sandbox user)."""
+    entries = list(workspace.rglob("*"))
+    if not entries:
+        return None
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as tar:
+        for path in entries:
+            arcname = path.relative_to(workspace).as_posix()
+            info = tar.gettarinfo(str(path), arcname)
+            info.uid = info.gid = 65534
+            info.uname = info.gname = ""
+            info.mode = 0o755 if info.isdir() else 0o644
+            if info.isreg():
+                with path.open("rb") as handle:
+                    tar.addfile(info, handle)
+            else:
+                tar.addfile(info)
+    buffer.seek(0)
+    return buffer
 
 
 class SandboxError(RuntimeError):
@@ -130,6 +174,10 @@ class SandboxClient:
 
         docker_client = self._docker()
         self._ensure_image(docker_client, image)
+        if spec.workspace is not None and _runs_inside_container():
+            return self._run_with_archive(
+                docker_client, spec, image, cpus, memory_mb, timeout, max_output_bytes
+            )
         container = docker_client.containers.run(
             image,
             command=list(spec.command),
@@ -175,6 +223,134 @@ class SandboxClient:
             ),
         )
         return result
+
+    def _run_with_archive(
+        self,
+        docker_client: Any,
+        spec: SandboxSpec,
+        image: str,
+        cpus: float,
+        memory_mb: int,
+        timeout: float,
+        max_output_bytes: int,
+    ) -> SandboxResult:
+        """Run one workspace in a container without host bind mounts.
+
+        Used when this process is itself containerised: the Docker daemon
+        resolves bind sources on the host, where the worker's temporary paths
+        do not exist. A per-run named volume carries the workspace: a helper
+        container seeds it (and exports outputs afterwards), while the payload
+        container keeps the read-only rootfs and non-root user of bind mode.
+        """
+        settings = get_settings()
+        workspace = spec.workspace
+        assert workspace is not None  # guarded by the caller
+        workspace.mkdir(parents=True, exist_ok=True)
+
+        volume_name = f"ai-workforce-sandbox-{uuid4().hex}"
+        volume = docker_client.volumes.create(
+            name=volume_name, labels={"ai-workforce.sandbox": "workspace"}
+        )
+        volumes = {volume_name: {"bind": WORKSPACE_MOUNT_POINT, "mode": "rw"}}
+        helper: Any | None = None
+        container: Any | None = None
+        started = time.monotonic()
+        try:
+            helper = docker_client.containers.run(
+                image,
+                command=["sleep", "infinity"],
+                detach=True,
+                network_mode="none",
+                cap_drop=["ALL"],
+                security_opt=["no-new-privileges:true"],
+                privileged=False,
+                user="0:0",  # setup/export only; generated code never runs here
+                working_dir=WORKSPACE_MOUNT_POINT,
+                volumes=volumes,
+                mem_limit=f"{memory_mb}m",
+                nano_cpus=int(cpus * 1_000_000_000),
+                pids_limit=settings.sandbox_pids_limit,
+                environment={},
+            )
+            archive = _workspace_archive(workspace)
+            if archive is not None:
+                helper.put_archive(WORKSPACE_MOUNT_POINT, archive)
+            # The volume root is root-owned; the payload runs as 65534.
+            helper.exec_run(
+                ["chmod", "-R", "a+rwX", WORKSPACE_MOUNT_POINT], user="0:0"
+            )
+
+            container = docker_client.containers.run(
+                image,
+                command=list(spec.command),
+                detach=True,
+                network_mode="none",
+                cap_drop=["ALL"],
+                security_opt=["no-new-privileges:true"],
+                privileged=False,
+                user=SANDBOX_USER,
+                read_only=True,
+                tmpfs={"/tmp": "size=64m,noexec,nosuid,nodev"},
+                volumes=volumes,
+                working_dir=WORKSPACE_MOUNT_POINT,
+                mem_limit=f"{memory_mb}m",
+                nano_cpus=int(cpus * 1_000_000_000),
+                pids_limit=settings.sandbox_pids_limit,
+                environment=dict(spec.env),
+            )
+            exit_code, timed_out = self._wait(container, timeout)
+            stdout, stderr = self._logs(container, max_output_bytes)
+            self._copy_workspace_back(helper, workspace)
+        finally:
+            if container is not None:
+                self._remove(container)
+            if helper is not None:
+                self._remove(helper)
+            try:
+                volume.remove(force=True)
+            except Exception as exc:  # noqa: BLE001  # best-effort cleanup
+                logger.warning(
+                    "sandbox volume cleanup failed",
+                    extra=log_extra(volume=volume_name, error=str(exc)),
+                )
+
+        result = SandboxResult(
+            exit_code=exit_code,
+            stdout=stdout,
+            stderr=stderr,
+            timed_out=timed_out,
+            duration_ms=int((time.monotonic() - started) * 1000),
+        )
+        logger.info(
+            "sandbox execution finished",
+            extra=log_extra(
+                image=image,
+                exit_code=result.exit_code,
+                timed_out=timed_out,
+                duration_ms=result.duration_ms,
+            ),
+        )
+        return result
+
+    @staticmethod
+    def _copy_workspace_back(container: Any, workspace: Path) -> None:
+        """Export the container workspace into ``workspace`` (safely)."""
+        try:
+            stream, _stat = container.get_archive(WORKSPACE_MOUNT_POINT)
+            payload = b"".join(stream)
+            with tarfile.open(fileobj=io.BytesIO(payload), mode="r") as tar:
+                for member in tar.getmembers():
+                    parts = PurePosixPath(member.name).parts
+                    # get_archive returns the directory itself as the first part.
+                    if len(parts) <= 1:
+                        continue
+                    member.name = str(PurePosixPath(*parts[1:]))
+                    tar.extract(member, path=workspace, filter="data")
+        except Exception as exc:  # noqa: BLE001  # outputs are best-effort
+            logger.warning(
+                "could not copy sandbox workspace back",
+                extra=log_extra(error=str(exc)),
+            )
 
     def _ensure_image(self, docker_client: Any, image: str) -> None:
         """Pull the pinned image once if it is not present locally."""
