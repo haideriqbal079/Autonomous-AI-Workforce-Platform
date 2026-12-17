@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { CircleCheck } from "lucide-react";
-import { api, type ApprovalRead } from "../../api";
+import { api, type ApprovalListResponse, type ApprovalRead } from "../../api";
 
 const ACTION_LABELS: Record<string, string> = {
   plan_approval: "Plan Approval",
@@ -17,7 +17,7 @@ export default function ApprovalsPage() {
 
   const load = useCallback(async () => {
     try {
-      const data = await api<any>("/api/approvals");
+      const data = await api<ApprovalListResponse>("/api/approvals");
       setList(data.items || []);
       setError("");
     } catch (err) {
@@ -25,7 +25,11 @@ export default function ApprovalsPage() {
     }
   }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+    const interval = window.setInterval(() => { void load(); }, 5000);
+    return () => window.clearInterval(interval);
+  }, [load]);
 
   async function decide(id: string, decision: "approved" | "rejected") {
     setBusyIds((prev) => new Set([...prev, id]));
@@ -40,6 +44,9 @@ export default function ApprovalsPage() {
       void load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Decision failed");
+      // The API may persist a decision before a queue handoff fails. Reload so
+      // the inbox reflects the server's actual state instead of stale pending.
+      void load();
     } finally {
       setBusyIds((prev) => { const next = new Set(prev); next.delete(id); return next; });
     }
@@ -99,26 +106,26 @@ export default function ApprovalsPage() {
                     </div>
                     <span className="text-[10px] text-slate-500">{approval.workflow_id.slice(0, 8)}…</span>
                   </div>
-                  <div className="text-sm text-slate-300 mb-3 line-clamp-2">
-                    {approval.payload_ref ? approval.payload_ref.slice(0, 120) : "No details available"}
+                  <div className="text-sm text-slate-300 mb-3 line-clamp-3">
+                    {approvalSummary(approval)}
                   </div>
                   <div className="text-xs text-slate-500 mb-3">
                     Requested {new Date(approval.requested_at).toLocaleString()}
                   </div>
                   <div className="flex gap-2">
                     <button
-                      onClick={(e) => { e.stopPropagation(); setSelectedDecision("approved"); }}
+                      onClick={(e) => { e.stopPropagation(); void decide(approval.id, "approved"); }}
                       className={`px-3 py-1.5 rounded text-xs font-bold transition-all ${selectedDecision === "approved" ? "bg-indigo-500 text-white" : "bg-transparent text-slate-400 border border-[#334155]"}`}
                       disabled={busyIds.has(approval.id)}
                     >
-                      Approve
+                      {busyIds.has(approval.id) ? "Processing…" : "Approve"}
                     </button>
                     <button
-                      onClick={(e) => { e.stopPropagation(); setSelectedDecision("rejected"); }}
+                      onClick={(e) => { e.stopPropagation(); void decide(approval.id, "rejected"); }}
                       className={`px-3 py-1.5 rounded text-xs font-bold transition-all ${selectedDecision === "rejected" ? "bg-red-500 text-white" : "bg-transparent text-slate-400 border border-[#334155]"}`}
                       disabled={busyIds.has(approval.id)}
                     >
-                      Reject
+                      {busyIds.has(approval.id) ? "Processing…" : "Reject"}
                     </button>
                   </div>
                 </div>
@@ -209,4 +216,32 @@ export default function ApprovalsPage() {
       )}
     </div>
   );
+}
+
+function approvalSummary(approval: ApprovalRead): string {
+  const reference = approval.payload_ref?.trim();
+  if (!reference) return "No details available";
+  if (approval.action !== "failure_escalation") return reference.slice(0, 240);
+  try {
+    const payload: unknown = JSON.parse(reference);
+    if (typeof payload !== "object" || payload === null) return reference.slice(0, 240);
+    const record = payload as Record<string, unknown>;
+    const blocked = Array.isArray(record.blocked_gates) ? record.blocked_gates : [];
+    const failed = Array.isArray(record.failed_tasks) ? record.failed_tasks : [];
+    const details = [
+      ...blocked.map((value) => {
+        if (typeof value !== "object" || value === null) return "";
+        const gate = value as Record<string, unknown>;
+        return [gate.title, gate.reason].filter((item): item is string => typeof item === "string" && item.length > 0).join(": ");
+      }),
+      ...failed.map((value) => {
+        if (typeof value !== "object" || value === null) return "";
+        const task = value as Record<string, unknown>;
+        return [task.title, task.error].filter((item): item is string => typeof item === "string" && item.length > 0).join(": ");
+      }),
+    ].filter(Boolean);
+    return details.length > 0 ? details.join(" • ").slice(0, 500) : reference.slice(0, 240);
+  } catch {
+    return reference.slice(0, 240);
+  }
 }

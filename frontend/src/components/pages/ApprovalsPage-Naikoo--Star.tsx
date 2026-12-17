@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { CircleCheck, ArrowUpRight, X } from "lucide-react";
-import { api, type ApprovalRead } from "../../api";
+import { api, type ApprovalListResponse, type ApprovalRead } from "../../api";
 
 const ACTION_LABELS: Record<string, string> = {
   plan_approval: "Plan Approval",
@@ -17,7 +17,7 @@ export default function ApprovalsPage() {
 
   const load = useCallback(async () => {
     try {
-      const data = await api<any>("/api/approvals");
+      const data = await api<ApprovalListResponse>("/api/approvals");
       setList(data.items || []);
       setError("");
     } catch (err) {

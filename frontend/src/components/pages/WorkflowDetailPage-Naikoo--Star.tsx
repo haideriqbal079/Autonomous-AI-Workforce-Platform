@@ -24,7 +24,7 @@ export default function WorkflowDetailPage({ workflowId, onBack }: { workflowId:
     }
   }, [workflowId]);
 
-  useEffect(() => { void load(); }, [workflowId]);
+  useEffect(() => { void load(); }, [load]);
 
   if (!detail) {
     return (

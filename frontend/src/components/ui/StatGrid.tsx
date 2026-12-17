@@ -6,12 +6,13 @@ import {
   ShieldAlert,
   PieChart,
 } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 
 interface StatItem {
   title: string;
   value: string | number;
   note: string;
-  icon: React.ComponentType<any>;
+  icon: LucideIcon;
   color: "blue" | "purple" | "orange" | "green" | "red";
   onClick?: () => void;
 }
@@ -30,7 +31,7 @@ export function StatGrid({ stats, className }: StatGridProps) {
           title={stat.title}
           value={stat.value}
           note={stat.note}
-          icon={stat.icon as any}
+          icon={<stat.icon size={18} />}
           color={stat.color}
           onClick={stat.onClick}
         />

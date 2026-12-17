@@ -1,11 +1,11 @@
-import React from "react";
+import type { ReactNode } from "react";
 import { cn } from "../../lib/utils";
 
 interface AgentCardProps {
   displayName: string;
   description: string;
   status: "available" | "busy" | "idle";
-  icon: React.ReactNode;
+  icon: ReactNode;
   color: string;
   onClick?: () => void;
   className?: string;
@@ -15,7 +15,7 @@ export function AgentCard({
   displayName,
   description,
   status,
-  icon: Icon,
+  icon,
   color,
   onClick,
   className,
@@ -38,7 +38,7 @@ export function AgentCard({
           className="agent-card-icon"
           style={{ background: `${color}20`, color }}
         >
-          {React.createElement(Icon as any, { size: 18 })}
+          {icon}
         </div>
         <span className="status-dot" style={{ background: s.dotColor }} />
       </div>

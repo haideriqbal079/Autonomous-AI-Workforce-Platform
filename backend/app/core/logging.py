@@ -7,6 +7,7 @@ JSON logs in every environment so log aggregation needs no format switching.
 import contextvars
 import json
 import logging
+import re
 import sys
 from typing import Any
 
@@ -27,6 +28,22 @@ _REDACTED_KEYS = {
     "openrouter_api_key",
     "openai_api_key",
 }
+
+
+class QueryTokenRedactionFilter(logging.Filter):
+    """Remove websocket bearer tokens embedded in Uvicorn request targets."""
+
+    _TOKEN_QUERY = re.compile(r"([?&]token=)[^&\s\"']+", re.IGNORECASE)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        redacted = self._TOKEN_QUERY.sub(r"\1[REDACTED]", message)
+        if redacted != message:
+            # getMessage() has already applied %-formatting, so clear args to
+            # prevent the original URL from being formatted again downstream.
+            record.msg = redacted
+            record.args = ()
+        return True
 
 
 class JsonFormatter(logging.Formatter):
@@ -57,8 +74,11 @@ def setup_logging() -> None:
     root.setLevel(settings.log_level.upper())
     # Uvicorn configures its own loggers; align them with ours.
     for name in ("uvicorn", "uvicorn.access", "uvicorn.error"):
-        logging.getLogger(name).handlers = [handler]
-        logging.getLogger(name).propagate = False
+        logger = logging.getLogger(name)
+        logger.handlers = [handler]
+        logger.propagate = False
+        if not any(isinstance(item, QueryTokenRedactionFilter) for item in logger.filters):
+            logger.addFilter(QueryTokenRedactionFilter())
 
 
 def log_extra(**fields: Any) -> dict[str, dict[str, Any]]:

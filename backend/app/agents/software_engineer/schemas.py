@@ -39,7 +39,7 @@ class CodePlan(BaseModel):
     """Node 1 — how the task becomes runnable Python."""
 
     approach: str = Field(min_length=1)
-    # The pinned sandbox image (config, default python:3.12-slim) defines the
+    # The pinned sandbox image (config) defines the
     # runtime; nothing else is installable (no network in the sandbox).
     language: Literal["python"] = "python"
     files: list[CodeFileSpec] = Field(min_length=1, max_length=8)

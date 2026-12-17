@@ -9,6 +9,7 @@ import asyncio
 
 import pytest
 
+from app.core.config import get_settings
 from app.integrations import queue as queue_module
 
 
@@ -20,8 +21,9 @@ def reset_queue_pool():
 
 
 async def test_init_queue_returns_none_when_redis_unreachable(monkeypatch) -> None:
-    """Bounded connect: fails fast instead of hanging startup."""
+    """Bounded connect fails even when a local Redis service is running."""
     monkeypatch.setattr(queue_module, "_QUEUE_CONNECT_TIMEOUT_SECONDS", 0.5)
+    monkeypatch.setattr(get_settings(), "redis_url", "redis://127.0.0.1:1/0")
     result = await queue_module.init_queue()
     assert result is None
     assert queue_module._pool is None

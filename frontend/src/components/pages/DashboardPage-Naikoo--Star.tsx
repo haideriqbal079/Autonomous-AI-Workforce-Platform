@@ -25,7 +25,7 @@ const STAGES = [
 
 export default function DashboardPage({ setPage }: DashboardPageProps) {
   const [projects, setProjects] = useState<ProjectRead[]>([]);
-  const [activity, setActivity] = useState<any[]>([]);
+  const [activity, setActivity] = useState<import("../../api").AuditEventRead[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 

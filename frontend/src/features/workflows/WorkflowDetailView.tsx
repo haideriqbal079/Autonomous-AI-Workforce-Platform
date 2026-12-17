@@ -116,14 +116,18 @@ export default function WorkflowDetailView({ onBack }: WorkflowDetailProps) {
         </div>
         <div className="p-6">
           <AgentPipeline
-            agents={detail.tasks.reduce((acc, t) => {
-              acc[t.assigned_agent as any] = {
-                status: t.status as any,
+            agents={detail.tasks.reduce<Record<string, { status: "idle" | "active" | "completed" | "failed" | "blocked"; progress: number; currentTask?: string }>>((acc, t) => {
+              const status = t.status === "done" ? "completed"
+                : t.status === "running" || t.status === "review" ? "active"
+                  : t.status === "failed" ? "failed"
+                    : t.status === "cancelled" ? "blocked" : "idle";
+              acc[t.assigned_agent] = {
+                status,
                 progress: t.status === "done" ? 100 : t.status === "running" ? 50 : t.status === "failed" ? 0 : 0,
                 currentTask: t.title,
               };
               return acc;
-            }, {} as any)}
+            }, {})}
           />
         </div>
       </Card>
@@ -135,7 +139,7 @@ export default function WorkflowDetailView({ onBack }: WorkflowDetailProps) {
         </div>
         <div className="p-6">
           <WorkflowTimeline
-            tasks={detail.tasks.map((t) => ({ ...t, error: null } as any))}
+            tasks={detail.tasks.map((t) => ({ ...t, error: null }))}
           />
         </div>
       </Card>

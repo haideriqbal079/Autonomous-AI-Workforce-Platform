@@ -43,13 +43,14 @@ async def test_migrations_create_all_documented_tables(migrated_client: AsyncCli
     assert expected <= tables
 
 
-async def test_readiness_reports_all_dependencies_ok(migrated_client: AsyncClient) -> None:
+async def test_readiness_requires_an_active_worker(migrated_client: AsyncClient) -> None:
     resp = await migrated_client.get("/api/health/ready")
     assert resp.status_code == 200
     body = resp.json()
-    assert body["status"] == "ok"
+    assert body["status"] == "degraded"
     assert body["checks"]["postgres"]["ok"] is True
     assert body["checks"]["redis"]["ok"] is True
+    assert body["checks"]["worker"]["ok"] is False
 
 
 async def test_project_create_and_list_roundtrip(migrated_client: AsyncClient) -> None:

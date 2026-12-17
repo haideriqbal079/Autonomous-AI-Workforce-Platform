@@ -12,6 +12,10 @@ class AgentError(Exception):
     """Base class for agent execution failures."""
 
 
+class AgentConfigurationError(AgentError):
+    """Required agents are unavailable because runtime configuration is incomplete."""
+
+
 class AgentOutputError(AgentError):
     """The LLM output could not be parsed/validated against the node schema,
     even after the structured-output retry."""

@@ -21,6 +21,7 @@ from app.db.models import (
     AuditLog,
     Dataset,
     LlmCall,
+    Project,
     Task,
     TaskArtifact,
     Workflow,
@@ -68,6 +69,44 @@ class ResearchRunRepository:
 
     async def get_workflow(self, workflow_id: UUID) -> Workflow | None:
         return await self._session.get(Workflow, workflow_id)
+
+    async def list_workflows(
+        self,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+        owner_id: UUID | None = None,
+        project_id: UUID | None = None,
+    ) -> tuple[list[Workflow], int]:
+        """Return recent workflows scoped to projects visible to the caller."""
+        conditions = []
+        if owner_id is not None:
+            conditions.append(Project.owner_id == owner_id)
+        if project_id is not None:
+            conditions.append(Workflow.project_id == project_id)
+
+        items = list(
+            (
+                await self._session.execute(
+                    select(Workflow)
+                    .join(Project, Project.id == Workflow.project_id)
+                    .where(*conditions)
+                    .order_by(Workflow.created_at.desc(), Workflow.id.desc())
+                    .limit(limit)
+                    .offset(offset)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        total = (
+            await self._session.execute(
+                select(func.count(Workflow.id))
+                .join(Project, Project.id == Workflow.project_id)
+                .where(*conditions)
+            )
+        ).scalar_one()
+        return items, total
 
     async def get_first_task(self, workflow_id: UUID) -> Task | None:
         result = await self._session.execute(

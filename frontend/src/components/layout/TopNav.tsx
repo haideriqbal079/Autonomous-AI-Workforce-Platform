@@ -1,12 +1,15 @@
 import { Bell } from "lucide-react";
 
 interface TopNavProps {
-  online: boolean;
+  online: boolean | null;
   onLogout: () => void;
   page: string;
 }
 
 export function TopNav({ online, onLogout, page }: TopNavProps) {
+  const dotColor = online === null ? "bg-amber-300" : online ? "bg-[#34d399]" : "bg-[#fb7185]";
+  const textColor = online === null ? "text-amber-300" : online ? "text-[#34d399]" : "text-[#fb7185]";
+  const label = online === null ? "Checking backend" : online ? "Backend connected" : "Backend offline";
   return (
     <header className="h-16 border-b border-[#283650] bg-[#0b1020]/93 flex items-center justify-between px-6 z-40 backdrop-blur-md sticky top-0">
       <div className="flex items-center gap-4">
@@ -25,10 +28,10 @@ export function TopNav({ online, onLogout, page }: TopNavProps) {
       <div className="flex items-center gap-3">
         <div className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border border-[#283650] bg-[#141d31]`}>
           <div
-            className={`w-2 h-2 rounded-full ${online ? "bg-[#34d399]" : "bg-[#fb7185]"}`}
+            className={`w-2 h-2 rounded-full ${dotColor}`}
           />
-          <span className={`text-[10px] font-medium ${online ? "text-[#34d399]" : "text-[#fb7185]"}`}>
-            {online ? "Backend connected" : "Backend offline"}
+          <span className={`text-[10px] font-medium ${textColor}`}>
+            {label}
           </span>
         </div>
         <button className="p-2 rounded-xl text-[#9ba9c1] hover:text-white hover:bg-[#202d46] transition-colors" aria-label="Notifications">

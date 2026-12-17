@@ -80,6 +80,20 @@ export interface WorkflowDetailResponse {
   lock_held: boolean;
 }
 
+export interface WorkflowSummaryRead {
+  id: string;
+  project_id: string;
+  goal: string;
+  status: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WorkflowListResponse {
+  items: WorkflowSummaryRead[];
+  total: number;
+}
+
 export interface WorkflowCreatedResponse {
   workflow_id: string;
   task_id: string | null;

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
-import { api, type ProjectRead } from "../../api";
+import { api, type ProjectList, type ProjectRead } from "../../api";
 
 interface ProjectsPageProps {
   setPage: (page: string) => void;
@@ -15,7 +15,7 @@ export default function ProjectsPage({ setPage }: ProjectsPageProps) {
     setLoading(true);
     setError("");
     try {
-      const data = await api<any>("/api/projects");
+      const data = await api<ProjectList>("/api/projects");
       setProjects(data.items || []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load projects");
@@ -85,7 +85,8 @@ export default function ProjectsPage({ setPage }: ProjectsPageProps) {
               {projects.map((p) => (
                 <tr
                   key={p.id}
-                  onClick={() => setPage("Generate Task")}
+                  onClick={() => setPage(`My Tasks:${p.id}`)}
+                  title="View tasks for this project"
                   className="cursor-pointer hover:bg-[#1e293b]/50 transition-colors"
                 >
                   <td>

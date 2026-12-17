@@ -21,6 +21,30 @@ export interface ReadinessResponse {
   checks: Record<string, { ok: boolean; detail: string | null }>;
 }
 
+export interface AgentRead {
+  name: string;
+  model: string;
+  status: "registered";
+}
+
+export interface AgentList {
+  items: AgentRead[];
+}
+
+export interface McpInventory {
+  enabled: boolean;
+  servers: Array<{
+    name: string;
+    enabled: boolean;
+    status: "configured" | "disabled" | "built-in";
+    tools?: Array<{
+      name: string;
+      allowed_agents: string[];
+      risk_class: string;
+    }>;
+  }>;
+}
+
 export interface ProjectRead {
   id: string;
   name: string;
@@ -338,8 +362,10 @@ export interface UserUpdate {
  * session; it is never embedded in the build. A 401 clears it and notifies the
  * app, which returns to the login screen.
  */
-const TOKEN_KEY = "ai-workforce.auth.token";
-export const AUTH_UNAUTHORIZED_EVENT = "auth:unauthorized";
+// Share the token key and expiry event with the active App.tsx login flow.
+// A separate key here made protected pages send requests without the login token.
+const TOKEN_KEY = "awf_token";
+export const AUTH_UNAUTHORIZED_EVENT = "awf:unauthorized";
 
 function readStoredToken(): string | null {
   try {
@@ -352,6 +378,14 @@ function readStoredToken(): string | null {
 let accessToken: string | null = readStoredToken();
 
 export function getAccessToken(): string | null {
+  // The active app's login flow uses the legacy API module to write the same
+  // localStorage key. Read it at request time so login after initial app load
+  // is visible here without requiring a page reload.
+  try {
+    accessToken = window.localStorage.getItem(TOKEN_KEY);
+  } catch {
+    // Keep the in-memory token when browser storage is unavailable.
+  }
   return accessToken;
 }
 
@@ -384,7 +418,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (init?.body !== undefined && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
-  if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
+  const token = getAccessToken();
+  if (token) headers.set("Authorization", `Bearer ${token}`);
   const response = await fetch(path, { ...init, headers });
   if (!response.ok) {
     if (response.status === 401) {
@@ -434,6 +469,8 @@ export const api = {
 
   health: () => request<HealthResponse>("/api/health"),
   readiness: () => request<ReadinessResponse>("/api/health/ready"),
+  listAgents: () => request<AgentList>("/api/agents"),
+  mcpInventory: () => request<McpInventory>("/api/integrations/mcp"),
   listProjects: () => request<ProjectList>("/api/projects"),
   createProject: (data: ProjectCreate) =>
     request<ProjectRead>("/api/projects", {

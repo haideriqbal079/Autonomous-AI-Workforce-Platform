@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.dataset import DatasetRead
 from app.schemas.research import LlmUsage
@@ -123,6 +123,24 @@ class WorkflowDetailResponse(BaseModel):
     trace_id: str | None = None
     # True while a worker owns the distributed lock — drives the UI's resume hint.
     lock_held: bool
+
+
+class WorkflowSummaryRead(BaseModel):
+    """Compact workflow row used by the signed-in tasks list."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    project_id: UUID
+    goal: str
+    status: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class WorkflowListResponse(BaseModel):
+    items: list[WorkflowSummaryRead]
+    total: int
 
 
 class WorkflowEventMessage(BaseModel):

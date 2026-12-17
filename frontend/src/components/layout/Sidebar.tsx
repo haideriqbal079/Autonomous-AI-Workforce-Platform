@@ -1,9 +1,10 @@
 import { useCallback } from "react";
 import {
   LayoutDashboard, Sparkles, Building2, ShieldAlert, Users,
-  Settings, Target, PieChart, Activity
+  Settings, Target, PieChart, Activity, PlugZap, ListTodo
 } from "lucide-react";
 import type { CurrentUser } from "../../api";
+import type { LucideIcon } from "lucide-react";
 
 interface SidebarProps {
   user: CurrentUser;
@@ -17,16 +18,18 @@ interface SidebarProps {
 
 const NAV_ITEMS: Array<{
   name: string;
-  icon: React.ComponentType<any>;
+  icon: LucideIcon;
   ai?: boolean;
 }> = [
   { name: "Dashboard", icon: LayoutDashboard },
   { name: "Generate Task", icon: Sparkles, ai: true },
+  { name: "My Tasks", icon: ListTodo },
   { name: "All Projects", icon: Building2 },
   { name: "Approvals", icon: ShieldAlert },
   { name: "AI Workforce", icon: Users },
   { name: "Costs", icon: PieChart },
   { name: "Audit Log", icon: Activity },
+  { name: "MCP Tools", icon: PlugZap },
   { name: "Settings", icon: Settings }
 ];
 
@@ -91,7 +94,7 @@ export function Sidebar({
           </div>
           <div className="space-y-1">
             {NAV_ITEMS.map((item) => {
-              const isActive = page === item.name;
+              const isActive = page === item.name || (item.name === "My Tasks" && (page.startsWith("My Tasks:") || page.startsWith("Workflow:")));
               const Icon = item.icon;
               return (
                 <button

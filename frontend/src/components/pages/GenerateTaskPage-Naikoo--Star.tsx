@@ -16,7 +16,7 @@ export default function GenerateTaskPage({ setPage }: GenerateTaskPageProps) {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
-  const AGENT_TYPES: Array<{ id: string; name: string; desc: string; Icon: React.ComponentType<any>; color: string }> = [
+  const AGENT_TYPES: Array<{ id: string; name: string; desc: string; Icon: typeof Sparkles; color: string }> = [
     { id: "project_manager", name: "Project Manager", desc: "Decomposes goals into task DAGs", Icon: Sparkles, color: "#818cf8" },
     { id: "research_analyst", name: "Research Analyst", desc: "Web research and synthesis", Icon: Sparkles, color: "#60a5fa" },
     { id: "software_engineer", name: "Software Engineer", desc: "Writes and runs code", Icon: Sparkles, color: "#c4b5fd" },
@@ -171,13 +171,13 @@ export default function GenerateTaskPage({ setPage }: GenerateTaskPageProps) {
           <h3>How your AI workforce works</h3>
           <p>Your multi-step intelligent research and execution workflow.</p>
 
-          {[
-            ["01", "Planning", "Project Manager decomposes your goal", Sparkles as any, "#818cf8"],
-            ["02", "Research", "Research Analyst gathers sources", Sparkles as any, "#60a5fa"],
-            ["03", "Execution", "Software Engineer writes and runs code", Sparkles as any, "#c4b5fd"],
-            ["04", "Analysis", "Data Analyst produces charts and reports", Sparkles as any, "#34d399"],
-            ["05", "Review", "Code Reviewer and QA Engineer verify quality", Sparkles as any, "#fbbf64"],
-          ].map(([n, title, desc, Icon, color]) => (
+          {([
+            { n: "01", title: "Planning", desc: "Project Manager decomposes your goal", Icon: Sparkles, color: "#818cf8" },
+            { n: "02", title: "Research", desc: "Research Analyst gathers sources", Icon: Sparkles, color: "#60a5fa" },
+            { n: "03", title: "Execution", desc: "Software Engineer writes and runs code", Icon: Sparkles, color: "#c4b5fd" },
+            { n: "04", title: "Analysis", desc: "Data Analyst produces charts and reports", Icon: Sparkles, color: "#34d399" },
+            { n: "05", title: "Review", desc: "Code Reviewer and QA Engineer verify quality", Icon: Sparkles, color: "#fbbf64" },
+          ] as const).map(({ n, title, desc, Icon, color }) => (
             <div key={n} className="process-step">
               <span>{n}</span>
               <Icon size={19} style={{ color }} />

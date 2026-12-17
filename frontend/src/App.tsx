@@ -13,13 +13,15 @@ import AuditPage from "./components/pages/AuditPage";
 import UsersPage from "./components/pages/UsersPage";
 import SettingsPage from "./components/pages/SettingsPage";
 import WorkflowDetailPage from "./components/pages/WorkflowDetailPage";
+import MCPToolsPage from "./components/pages/MCPToolsPage";
+import MyTasksPage from "./components/pages/MyTasksPage";
 
 export default function App() {
   const [user, setUser] = useState<CurrentUser | null>(null);
   const [checking, setChecking] = useState(true);
   const [page, setPage] = useState("Dashboard");
   const [menuOpen, setMenuOpen] = useState(false);
-  const [online, setOnline] = useState(false);
+  const [online, setOnline] = useState<boolean | null>(null);
   const [error, setError] = useState("");
 
   // ==========================================
@@ -36,9 +38,7 @@ export default function App() {
       try {
         const me = await api<CurrentUser>("/api/auth/me");
         if (!cancelled) setUser(me);
-        if (!cancelled) setOnline(true);
       } catch {
-        if (!cancelled) setOnline(false);
         setToken(null);
       } finally {
         if (!cancelled) setChecking(false);
@@ -55,6 +55,32 @@ export default function App() {
       window.removeEventListener("awf:unauthorized", onUnauth as EventListener);
     };
   }, []);
+
+  // Backend connectivity is independent of whether a login token exists.
+  // Health is public, so the header can show the actual API state on the login
+  // screen and after a fresh login instead of deriving it from session restore.
+  useEffect(() => {
+    let cancelled = false;
+    const checkBackend = async () => {
+      try {
+        const health = await api<{ status: string }>("/api/health");
+        if (!cancelled) setOnline(health.status === "ok");
+      } catch {
+        if (!cancelled) setOnline(false);
+      }
+    };
+    void checkBackend();
+    const interval = window.setInterval(() => { void checkBackend(); }, 15_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+  }, []);
+
+  const handleAuthenticated = (authenticatedUser: CurrentUser) => {
+    setUser(authenticatedUser);
+    setOnline(true);
+  };
 
   const signOut = async () => {
     try {
@@ -82,7 +108,7 @@ export default function App() {
   if (!user) {
     return (
       <div className="flex flex-col items-center justify-center min-h-screen bg-[#0b1020]">
-        <LoginPage onAuthenticated={setUser} />
+        <LoginPage onAuthenticated={handleAuthenticated} />
       </div>
     );
   }
@@ -128,6 +154,12 @@ export default function App() {
 
           {page === "Dashboard" && <DashboardPage setPage={setPage} />}
           {page === "Generate Task" && <GenerateTaskPage setPage={setPage} />}
+          {(page === "My Tasks" || page.startsWith("My Tasks:")) && (
+            <MyTasksPage
+              setPage={setPage}
+              projectId={page.startsWith("My Tasks:") ? page.slice("My Tasks:".length) : undefined}
+            />
+          )}
           {page.startsWith("Generate Task:") && (
             <GenerateTaskPage
               setPage={setPage}
@@ -139,23 +171,27 @@ export default function App() {
           {page === "AI Workforce" && <WorkforcePage setPage={setPage} />}
           {page === "Costs" && <CostsPage />}
           {page === "Audit Log" && <AuditPage />}
+          {page === "MCP Tools" && <MCPToolsPage />}
           {page === "Users" && canManageUsers && <UsersPage />}
-          {page === "Settings" && <SettingsPage />}
+          {page === "Settings" && <SettingsPage onBack={() => setPage("Dashboard")} />}
           {page.startsWith("Workflow:") && (
             <WorkflowDetailPage
               workflowId={page.slice("Workflow:".length)}
-              onBack={() => setPage("Dashboard")}
+              onBack={() => setPage("My Tasks")}
             />
           )}
           {!(
             page === "Dashboard" ||
             page === "Generate Task" ||
+            page === "My Tasks" ||
+            page.startsWith("My Tasks:") ||
             page.startsWith("Generate Task:") ||
             page === "All Projects" ||
             page === "Approvals" ||
             page === "AI Workforce" ||
             page === "Costs" ||
             page === "Audit Log" ||
+            page === "MCP Tools" ||
             page === "Settings" ||
             (canManageUsers && page === "Users") ||
             page.startsWith("Workflow:")

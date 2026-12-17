@@ -15,6 +15,8 @@ import sys
 from typing import Any
 from uuid import UUID
 
+from arq import Retry
+
 # Windows: psycopg's async pool (LangGraph checkpointer) cannot run on the
 # default ProactorEventLoop; use the selector loop so the worker can connect
 # to Postgres. Linux/Docker uses the selector loop by default and is unaffected.
@@ -87,11 +89,50 @@ async def _execute(ctx: dict[str, Any], workflow_id: str) -> str:
     except WorkflowNotFoundError:
         logger.warning("job for missing workflow", extra=log_extra(workflow_id=workflow_id))
         return "not_found"
-    # Everything else propagates so arq records the failure and retries.
+    except Exception as exc:
+        job_try = int(ctx.get("job_try", 1))
+        if job_try < MAX_JOB_TRIES and not _is_permanent_failure(exc):
+            delay = min(2**job_try, 30)
+            logger.warning(
+                "workflow job failed; scheduling bounded retry",
+                extra=log_extra(
+                    workflow_id=workflow_id,
+                    job_try=job_try,
+                    max_tries=MAX_JOB_TRIES,
+                    retry_after_seconds=delay,
+                    error_type=type(exc).__name__,
+                ),
+            )
+            raise Retry(defer=delay) from exc
+        raise
 
 
 def _is_final_attempt(ctx: dict[str, Any]) -> bool:
     return int(ctx.get("job_try", 1)) >= MAX_JOB_TRIES
+
+
+def _is_permanent_failure(exc: Exception) -> bool:
+    """Avoid repeating calls for configuration, auth, and invalid model errors."""
+    from app.agents.shared.errors import AgentConfigurationError
+    from app.integrations.llm_gateway import (
+        LLMAuthError,
+        LLMBadRequestError,
+        LLMConfigurationError,
+        LLMModelUnavailableError,
+        LLMResponseError,
+    )
+
+    return isinstance(
+        exc,
+        (
+            AgentConfigurationError,
+            LLMBadRequestError,
+            LLMAuthError,
+            LLMConfigurationError,
+            LLMModelUnavailableError,
+            LLMResponseError,
+        ),
+    )
 
 
 async def startup(ctx: dict[str, Any]) -> None:
@@ -107,7 +148,11 @@ async def startup(ctx: dict[str, Any]) -> None:
     try:
         await init_tool_registry()
     except Exception as exc:  # noqa: BLE001  # see above
-        logger.warning("tool registry unavailable", extra=log_extra(error=str(exc)))
+        logger.warning(
+            "tool registry unavailable",
+            extra=log_extra(error_type=type(exc).__name__, error=str(exc)),
+            exc_info=True,
+        )
     logger.info("worker started", extra=log_extra(worker_id=ctx.get("worker_id", "unknown")))
 
 

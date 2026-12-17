@@ -35,6 +35,8 @@ from app.schemas.workflow import (
     WorkflowCreatedResponse,
     WorkflowCreateRequest,
     WorkflowDetailResponse,
+    WorkflowListResponse,
+    WorkflowSummaryRead,
 )
 from app.services.artifacts import read_artifact_content
 from app.services.datasets import DatasetService
@@ -63,6 +65,30 @@ class ArtifactUnreadableError(Exception):
 
 
 class WorkflowService:
+    async def list_workflows(
+        self,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+        project_id: UUID | None = None,
+        principal: Principal | None = None,
+    ) -> WorkflowListResponse:
+        """List workflows visible to this caller, newest first."""
+        owner_id = None
+        if principal is not None and not principal.sees_whole_workspace:
+            owner_id = principal.id
+        async with get_session_factory()() as session:
+            items, total = await ResearchRunRepository(session).list_workflows(
+                limit=limit,
+                offset=offset,
+                owner_id=owner_id,
+                project_id=project_id,
+            )
+        return WorkflowListResponse(
+            items=[WorkflowSummaryRead.model_validate(item) for item in items],
+            total=total,
+        )
+
     async def create_workflow(
         self, data: WorkflowCreateRequest, *, principal: Principal | None = None
     ) -> WorkflowCreatedResponse:

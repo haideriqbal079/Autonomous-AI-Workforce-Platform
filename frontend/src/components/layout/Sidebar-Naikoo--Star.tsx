@@ -15,6 +15,7 @@ import {
   Globe,
 } from "lucide-react";
 import type { CurrentUser } from "../../api/client";
+import type { LucideIcon } from "lucide-react";
 
 interface SidebarProps {
   user: CurrentUser;
@@ -28,7 +29,7 @@ interface SidebarProps {
 
 const NAV_ITEMS: Array<{
   name: string;
-  icon: React.ComponentType<any>;
+  icon: LucideIcon;
   ai?: boolean;
 }> = [
   { name: "Dashboard", icon: LayoutDashboard },

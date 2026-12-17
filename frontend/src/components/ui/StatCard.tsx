@@ -1,11 +1,11 @@
-import React from "react";
+import type { ReactNode } from "react";
 import { cn } from "../../lib/utils";
 
 interface StatCardProps {
   title: string;
   value: string | number;
   note: string;
-  icon: React.ReactNode;
+  icon: ReactNode;
   color?: "blue" | "purple" | "orange" | "green" | "red";
   onClick?: () => void;
   className?: string;
@@ -23,7 +23,7 @@ export function StatCard({
   title,
   value,
   note,
-  icon: Icon,
+  icon,
   color = "blue",
   onClick,
   className,
@@ -43,7 +43,7 @@ export function StatCard({
       <div className="stat-top">
         <span>{title}</span>
         <div className="stat-icon" style={{ color: c.icon, background: c.bg }}>
-          {React.createElement(Icon as any, { size: 18 })}
+          {icon}
         </div>
       </div>
       <strong className="stat-value">{value}</strong>

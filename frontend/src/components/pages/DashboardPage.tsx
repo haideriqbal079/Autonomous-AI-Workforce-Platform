@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Building2, Monitor, ShieldAlert, PieChart, Sparkles } from "lucide-react";
-import { api, type ProjectRead } from "../../api";
+import { api, type ApprovalListResponse, type AuditEventList, type AuditEventRead, type CostSummary, type ProjectList, type ProjectRead } from "../../api";
 
 interface DashboardPageProps {
   setPage: (page: string) => void;
@@ -8,7 +8,9 @@ interface DashboardPageProps {
 
 export default function DashboardPage({ setPage }: DashboardPageProps) {
   const [projects, setProjects] = useState<ProjectRead[]>([]);
-  const [activity, setActivity] = useState<any[]>([]);
+  const [activity, setActivity] = useState<AuditEventRead[]>([]);
+  const [pendingApprovalCount, setPendingApprovalCount] = useState<number | null>(null);
+  const [totalCost, setTotalCost] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -17,11 +19,17 @@ export default function DashboardPage({ setPage }: DashboardPageProps) {
     setError("");
     try {
       const [projectsData, activityData] = await Promise.all([
-        api<any>("/api/projects"),
-        api<any>("/api/audit?limit=50")
+        api<ProjectList>("/api/projects"),
+        api<AuditEventList>("/api/audit?limit=50")
       ]);
       setProjects(projectsData.items || []);
-      setActivity(Array.isArray(activityData) ? activityData : activityData.items || []);
+      setActivity(activityData.items);
+      const [approvalsResult, costsResult] = await Promise.allSettled([
+        api<ApprovalListResponse>("/api/approvals?status=pending"),
+        api<CostSummary>("/api/costs")
+      ]);
+      setPendingApprovalCount(approvalsResult.status === "fulfilled" ? approvalsResult.value.total : null);
+      setTotalCost(costsResult.status === "fulfilled" ? costsResult.value.cost_usd : null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load dashboard");
     } finally {
@@ -32,9 +40,6 @@ export default function DashboardPage({ setPage }: DashboardPageProps) {
   useEffect(() => { void load(); }, []);
 
   const totalProjects = projects.length;
-  const totalCost = 0;
-  const pendingApprovals = 0;
-
   const formatUsd = (value: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 4, maximumFractionDigits: 4 }).format(value);
 
   if (loading) {
@@ -125,21 +130,21 @@ export default function DashboardPage({ setPage }: DashboardPageProps) {
           <small className="stat-note">Saved in your workspace</small>
           <span className="card-action">View projects<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
         </div>
-        <div className="stat-card" onClick={() => setPage("All Projects")} style={{ cursor: "pointer" }}>
+        <div className="stat-card" onClick={() => setPage("Audit Log")} style={{ cursor: "pointer" }}>
           <div className="stat-top">
-            <span>Workflows</span>
+            <span>Recent events</span>
             <div className="stat-icon purple"><Monitor size={19} /></div>
           </div>
-          <strong className="stat-value">{totalProjects}</strong>
-          <small className="stat-note">Active workflow runs</small>
-          <span className="card-action">View workflows<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
+          <strong className="stat-value">{activity.length}</strong>
+          <small className="stat-note">Events returned by the audit log</small>
+          <span className="card-action">View audit log<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
         </div>
         <div className="stat-card" onClick={() => setPage("Approvals")} style={{ cursor: "pointer" }}>
           <div className="stat-top">
             <span>Pending Approvals</span>
             <div className="stat-icon orange"><ShieldAlert size={19} /></div>
           </div>
-          <strong className="stat-value">{pendingApprovals}</strong>
+          <strong className="stat-value">{pendingApprovalCount ?? "—"}</strong>
           <small className="stat-note">Awaiting your decision</small>
           <span className="card-action">View approvals<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
         </div>
@@ -148,7 +153,7 @@ export default function DashboardPage({ setPage }: DashboardPageProps) {
             <span>Total Cost</span>
             <div className="stat-icon green"><PieChart size={19} /></div>
           </div>
-          <strong className="stat-value">${formatUsd(totalCost)}</strong>
+          <strong className="stat-value">{totalCost === null ? "—" : formatUsd(totalCost)}</strong>
           <small className="stat-note">LLM usage tracking</small>
           <span className="card-action">View costs<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
         </div>
@@ -181,42 +186,22 @@ export default function DashboardPage({ setPage }: DashboardPageProps) {
           </div>
         </div>
 
-        <div className="panel distribution">
+        <div className="panel">
           <div className="panel-heading">
             <div>
-              <h3>Agent Distribution</h3>
-              <p>Tasks by assigned agent</p>
+              <h3>Recent audit activity</h3>
+              <p>Latest events returned by the backend</p>
             </div>
           </div>
-          <div className="distribution-content">
-            <div className="distribution-number">
-              {totalProjects}
-              <small>Total Projects</small>
-            </div>
-            <div className="distribution-bars">
-              <div className="priority-bar">
-                <div>
-                  <span>Project Manager</span>
-                  <strong>1</strong>
-                </div>
-                <div className="bar-track"><i className="purple" style={{ width: "100%" }} /></div>
-              </div>
-              <div className="priority-bar">
-                <div>
-                  <span>Research Analyst</span>
-                  <strong>1</strong>
-                </div>
-                <div className="bar-track"><i className="blue" style={{ width: "100%" }} /></div>
-              </div>
-              <div className="priority-bar">
-                <div>
-                  <span>Software Engineer</span>
-                  <strong>1</strong>
-                </div>
-                <div className="bar-track"><i className="purple" style={{ width: "100%" }} /></div>
-              </div>
-            </div>
-          </div>
+          <ul className="space-y-2 p-4">
+            {activity.slice(0, 5).map((event) => (
+              <li key={event.id} className="flex items-start justify-between gap-3 rounded-lg bg-slate-800/50 p-3">
+                <span className="min-w-0"><strong className="block truncate text-sm text-slate-200">{event.event_type.replaceAll("_", " ")}</strong><small className="text-slate-500">{event.actor}</small></span>
+                <time className="shrink-0 text-xs text-slate-500">{new Date(event.created_at).toLocaleString()}</time>
+              </li>
+            ))}
+            {activity.length === 0 && <li className="py-8 text-center text-sm text-slate-500">No audit events are available.</li>}
+          </ul>
         </div>
       </section>
 
@@ -241,7 +226,7 @@ export default function DashboardPage({ setPage }: DashboardPageProps) {
         {projects.length > 0 ? (
           <div className="space-y-3">
             {projects.slice(0, 5).map((p) => (
-              <div key={p.id} className="flex items-center gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-700/50 cursor-pointer hover:bg-slate-800" onClick={() => setPage("Generate Task")}>
+              <div key={p.id} className="flex items-center gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-700/50 cursor-pointer hover:bg-slate-800" onClick={() => setPage(`My Tasks:${p.id}`)}>
                 <div className="w-8 h-8 rounded-lg bg-indigo-500/20 text-indigo-400 flex items-center justify-center font-bold">
                   {p.name.charAt(0).toUpperCase()}
                 </div>

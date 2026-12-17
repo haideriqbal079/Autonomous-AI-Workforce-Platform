@@ -3,7 +3,7 @@
 Generated code NEVER runs in-process or on the host. Every execution is a
 fresh, hardened container (docs/ARCHITECTURE.md §2/§6, docs/TOOLS_AND_MCP.md):
 
-- pinned image (config; default ``python:3.12-slim``), pulled on demand
+- digest-pinned image (config), pulled on demand
 - no network: ``network_mode="none"``
 - read-only root filesystem + size-capped ``tmpfs`` ``/tmp``; only the
   per-execution workspace directory is available writable (rw so generated

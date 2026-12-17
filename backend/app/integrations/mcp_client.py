@@ -22,7 +22,11 @@ import asyncio
 import json
 import logging
 import os
+import queue
+import subprocess
 import sys
+import threading
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -37,6 +41,16 @@ CLIENT_NAME = "autonomous-ai-workforce"
 DEFAULT_TIMEOUT_SECONDS = 20.0
 DEFAULT_MAX_RETRIES = 1
 MAX_STDERR_BYTES = 8_000
+_SAFE_PARENT_ENV = frozenset(
+    {"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL"}
+)
+
+
+def _server_environment(config: McpServerConfig) -> dict[str, str]:
+    """Pass runtime essentials and explicit config, never worker secrets."""
+    env = {key: value for key, value in os.environ.items() if key.upper() in _SAFE_PARENT_ENV}
+    env.update(config.env)
+    return env
 
 
 class McpError(RuntimeError):
@@ -57,7 +71,7 @@ class McpProtocolError(McpError):
 
 @dataclass(frozen=True)
 class McpServerConfig:
-    """How to launch one MCP server. ``env`` is additive to the process env."""
+    """How to launch one MCP server. ``env`` explicitly adds server variables."""
 
     name: str
     command: str
@@ -112,7 +126,7 @@ class StdioMcpTransport:
     async def start(self) -> None:
         if self._process is not None and self._process.returncode is None:
             return
-        env = {**os.environ, **self._config.env}
+        env = _server_environment(self._config)
         try:
             self._process = await asyncio.create_subprocess_exec(
                 self._config.command,
@@ -233,7 +247,211 @@ class StdioMcpTransport:
                 self._stderr = [joined[-MAX_STDERR_BYTES:]]
 
 
+class ThreadedStdioMcpTransport:
+    """Stdio transport for Windows selector loops (used by arq on Windows).
+
+    ``asyncio.create_subprocess_exec`` requires a Proactor loop on Windows,
+    while arq uses a selector loop for its worker lifecycle. A background
+    reader thread per pipe keeps blocking pipe reads off the worker loop and
+    preserves the same newline JSON-RPC protocol and request timeout behavior.
+    """
+
+    def __init__(self, config: McpServerConfig) -> None:
+        self._config = config
+        self._process: subprocess.Popen[bytes] | None = None
+        self._stdout_lines: queue.Queue[bytes | None] = queue.Queue()
+        self._stderr = ""
+        self._stderr_lock = threading.Lock()
+        self._lock = asyncio.Lock()
+        self._next_id = 0
+        self._threads: list[threading.Thread] = []
+
+    async def start(self) -> None:
+        if self._process is not None and self._process.poll() is None:
+            return
+        env = _server_environment(self._config)
+        try:
+            self._process = await asyncio.to_thread(self._start_sync, env)
+        except OSError as exc:
+            raise McpUnavailableError(
+                f"MCP server {self._config.name!r} failed to start: {exc}"
+            ) from exc
+        try:
+            await self.request(
+                "initialize",
+                {
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {"name": CLIENT_NAME, "version": "1"},
+                },
+            )
+            await self._notify("notifications/initialized", {})
+        except McpError:
+            await self.close()
+            raise
+
+    def _start_sync(self, env: dict[str, str]) -> subprocess.Popen[bytes]:
+        process = subprocess.Popen(
+            [self._config.command, *self._config.args],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+            bufsize=0,
+        )
+        stdout_thread = threading.Thread(
+            target=self._read_stdout, args=(process,), daemon=True
+        )
+        stderr_thread = threading.Thread(
+            target=self._read_stderr, args=(process,), daemon=True
+        )
+        self._threads = [stdout_thread, stderr_thread]
+        for thread in self._threads:
+            thread.start()
+        return process
+
+    async def close(self) -> None:
+        process, self._process = self._process, None
+        if process is not None:
+            await asyncio.to_thread(self._close_sync, process)
+
+    @staticmethod
+    def _close_sync(process: subprocess.Popen[bytes]) -> None:
+        if process.stdin is not None:
+            try:
+                process.stdin.close()
+            except OSError:
+                pass
+        if process.poll() is None:
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                process.terminate()
+                try:
+                    process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+        for pipe in (process.stdout, process.stderr):
+            if pipe is not None:
+                pipe.close()
+
+    def _read_stdout(self, process: subprocess.Popen[bytes]) -> None:
+        assert process.stdout is not None
+        try:
+            for line in iter(process.stdout.readline, b""):
+                self._stdout_lines.put(line)
+        finally:
+            self._stdout_lines.put(None)
+
+    def _read_stderr(self, process: subprocess.Popen[bytes]) -> None:
+        assert process.stderr is not None
+        while chunk := process.stderr.read(4096):
+            with self._stderr_lock:
+                self._stderr = (self._stderr + chunk.decode("utf-8", errors="replace"))[
+                    -MAX_STDERR_BYTES:
+                ]
+
+    def _stderr_detail(self) -> str:
+        with self._stderr_lock:
+            return self._stderr.strip()
+
+    async def request(self, method: str, params: dict[str, Any] | None = None) -> Any:
+        process = self._process
+        if process is None or process.poll() is not None:
+            raise McpUnavailableError(
+                f"MCP server {self._config.name!r} is not running: {self._stderr_detail()}"
+            )
+        async with self._lock:
+            self._next_id += 1
+            request_id = self._next_id
+            payload: dict[str, Any] = {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "method": method,
+            }
+            if params is not None:
+                payload["params"] = params
+            try:
+                return await asyncio.to_thread(
+                    self._roundtrip, process, request_id, payload
+                )
+            except TimeoutError as exc:
+                raise McpTimeoutError(
+                    f"MCP server {self._config.name!r} timed out on {method!r}"
+                ) from exc
+
+    def _roundtrip(
+        self,
+        process: subprocess.Popen[bytes],
+        request_id: int,
+        payload: dict[str, Any],
+    ) -> Any:
+        assert process.stdin is not None
+        process.stdin.write((json.dumps(payload) + "\n").encode("utf-8"))
+        process.stdin.flush()
+        deadline = time.monotonic() + self._config.timeout_seconds
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            try:
+                line = self._stdout_lines.get(timeout=remaining)
+            except queue.Empty as exc:
+                raise TimeoutError from exc
+            if line is None:
+                detail = self._stderr_detail()
+                raise McpUnavailableError(
+                    f"MCP server {self._config.name!r} exited"
+                    + (f": {detail}" if detail else "")
+                )
+            try:
+                message = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise McpProtocolError(
+                    f"MCP server {self._config.name!r} sent invalid JSON"
+                ) from exc
+            if not isinstance(message, dict):
+                raise McpProtocolError(
+                    f"MCP server {self._config.name!r} sent an invalid response"
+                )
+            if message.get("id") != request_id:
+                continue
+            if "error" in message:
+                error = message["error"]
+                if not isinstance(error, dict):
+                    raise McpProtocolError(
+                        f"MCP server {self._config.name!r} returned an invalid error"
+                    )
+                raise McpProtocolError(
+                    f"MCP server {self._config.name!r} returned error "
+                    f"{error.get('code')}: {error.get('message')}"
+                )
+            return message.get("result")
+
+    async def _notify(self, method: str, params: dict[str, Any]) -> None:
+        process = self._process
+        if process is None or process.stdin is None:
+            raise McpUnavailableError(f"MCP server {self._config.name!r} is not running")
+        payload = {"jsonrpc": "2.0", "method": method, "params": params}
+        await asyncio.to_thread(self._write_sync, process, payload)
+
+    @staticmethod
+    def _write_sync(
+        process: subprocess.Popen[bytes], payload: dict[str, Any]
+    ) -> None:
+        assert process.stdin is not None
+        process.stdin.write((json.dumps(payload) + "\n").encode("utf-8"))
+        process.stdin.flush()
+
+
 TransportFactory = Callable[[McpServerConfig], McpTransport]
+
+
+def _default_transport(config: McpServerConfig) -> McpTransport:
+    if sys.platform == "win32":
+        return ThreadedStdioMcpTransport(config)
+    return StdioMcpTransport(config)
 
 
 class McpClient:
@@ -246,7 +464,7 @@ class McpClient:
         transport_factory: TransportFactory | None = None,
     ) -> None:
         self.config = config
-        self._transport_factory = transport_factory or StdioMcpTransport
+        self._transport_factory = transport_factory or _default_transport
         self._transport: McpTransport | None = None
         self._start_lock = asyncio.Lock()
 

@@ -17,6 +17,7 @@ function iconForAgent(agent: string) {
 }
 
 const TERMINAL_EVENTS = new Set(["research_completed", "research_failed"]);
+const TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled"]);
 
 export default function WorkflowDetailPage({ workflowId, onBack }: WorkflowDetailPageProps) {
   const [detail, setDetail] = useState<WorkflowDetailResponse | null>(null);
@@ -121,6 +122,9 @@ export default function WorkflowDetailPage({ workflowId, onBack }: WorkflowDetai
 
           return updated;
         });
+        // The terminal event follows the committed workflow outcome and report.
+        // Refresh once to show that persisted detail alongside the new status.
+        if (TERMINAL_EVENTS.has(message.event_type)) void load();
       } catch {
         // ignore malformed messages
       }
@@ -174,9 +178,26 @@ export default function WorkflowDetailPage({ workflowId, onBack }: WorkflowDetai
   }
 
   const running = detail.lock_held;
+  const terminal = TERMINAL_STATUSES.has(detail.status);
   const completedTasks = detail.tasks.filter((t) => t.status === "done").length;
   const totalTasks = detail.tasks.length;
   const progress = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0;
+  const failureSummary = detail.status === "failed"
+    ? detail.artifacts.find((artifact) => artifact.kind === "report")?.summary
+    : null;
+  const progressStatus = running
+    ? "Running"
+    : detail.status === "completed"
+      ? "Completed"
+      : detail.status === "failed"
+        ? "Failed"
+        : detail.status === "cancelled"
+          ? "Cancelled"
+          : detail.status === "planning"
+            ? "Planning"
+            : detail.status === "waiting_approval"
+              ? "Waiting for approval"
+              : "Queued";
 
   return (
     <div className="space-y-6">
@@ -200,11 +221,14 @@ export default function WorkflowDetailPage({ workflowId, onBack }: WorkflowDetai
           {running && (
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-tighter border bg-blue-500/10 text-blue-400 border-blue-500/30 animate-pulse">Running</span>
           )}
-          <span
-            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-tighter border ${connected ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/30" : "bg-slate-500/10 text-slate-500 border-slate-500/30"}`}
-          >
-            {connected ? "Live" : "Offline"}
-          </span>
+          {!terminal && (
+            <span
+              title={connected ? "Receiving live workflow events" : "Workflow details refresh automatically"}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-tighter border ${connected ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/30" : "bg-slate-500/10 text-slate-400 border-slate-500/30"}`}
+            >
+              {connected ? "Live" : "Auto-refresh"}
+            </span>
+          )}
         </div>
       </div>
 
@@ -222,12 +246,27 @@ export default function WorkflowDetailPage({ workflowId, onBack }: WorkflowDetai
         </div>
       )}
 
+      {detail.status === "failed" && (
+        <div role="alert" className="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-200">
+          <strong className="mb-1 block text-red-300">Workflow stopped before completion</strong>
+          {failureSummary || "The workflow failed before producing a final result. Open the trace to review the recorded error."}
+        </div>
+      )}
+
       {/* Progress */}
       <section className="panel">
         <div className="panel-heading">
           <div>
             <h3 className="font-semibold text-slate-100">Execution Progress</h3>
-            <p className="text-slate-500 text-sm">{completedTasks} of {totalTasks} tasks completed</p>
+            <p className="text-slate-500 text-sm">
+              {totalTasks > 0
+                ? `${completedTasks} of ${totalTasks} tasks completed`
+                : detail.status === "failed"
+                  ? "No execution tasks were created before the workflow failed"
+                  : detail.status === "planning" || detail.status === "running"
+                    ? "The Project Manager is preparing the execution plan"
+                    : "No execution tasks were created"}
+            </p>
           </div>
         </div>
         <div className="p-4">
@@ -239,7 +278,7 @@ export default function WorkflowDetailPage({ workflowId, onBack }: WorkflowDetai
           </div>
           <div className="flex justify-between text-xs text-slate-500">
             <span>{progress}% complete</span>
-            <span>{running ? "Running" : detail.status === "completed" ? "Completed" : detail.status === "failed" ? "Failed" : "Pending"}</span>
+            <span>{progressStatus}</span>
           </div>
         </div>
       </section>
@@ -254,7 +293,13 @@ export default function WorkflowDetailPage({ workflowId, onBack }: WorkflowDetai
         </div>
         <div className="p-4">
           {detail.tasks.length === 0 ? (
-            <div className="text-center py-8 text-slate-500">No tasks yet</div>
+            <div className="text-center py-8 text-slate-500">
+              {detail.status === "failed"
+                ? "Planning failed before execution tasks were created. See the failure details above."
+                : detail.status === "planning" || detail.status === "running"
+                  ? "The execution plan is being prepared. Tasks will appear here when planning finishes."
+                  : "No execution tasks were created for this workflow."}
+            </div>
           ) : (
             <div className="space-y-3">
               {detail.tasks.map((t) => (

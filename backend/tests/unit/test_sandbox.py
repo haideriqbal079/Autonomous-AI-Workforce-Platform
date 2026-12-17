@@ -145,7 +145,9 @@ def test_run_enforces_isolation_and_resource_caps() -> None:
     )
     kwargs = _kwargs(capture)
     assert result is not None
-    assert kwargs["image"] == "python:3.12-slim"
+    assert kwargs["image"] == (
+        "python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
+    )
     # Isolation: no network, no privileges, no capabilities, non-root.
     assert kwargs["network_mode"] == "none"
     assert kwargs["read_only"] is True
@@ -201,7 +203,9 @@ def test_explicit_image_override_and_no_pull_when_present() -> None:
 def test_missing_image_is_pulled_once() -> None:
     capture = _fake_docker(FakeContainer(), images=FakeImages(present=False))
     _run(capture)
-    assert capture.images.pulled == ["python:3.12-slim"]
+    assert capture.images.pulled == [
+        "python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
+    ]
 
 
 # ---------------------------------------------------------------------------

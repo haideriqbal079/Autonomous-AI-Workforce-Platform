@@ -14,20 +14,18 @@ function setToken(token: string | null): void {
   }
 }
 
-export async function api<T = any>(
+export async function api<T = unknown>(
   path: string,
-  options: any = {}
+  options: RequestInit = {}
 ): Promise<T> {
-  const headers: any = {
-    "Content-Type": "application/json",
-    ...(options.headers || {})
-  };
+  const headers = new Headers(options.headers);
+  headers.set("Content-Type", "application/json");
   const token = getToken();
-  if (token) headers.Authorization = `Bearer ${token}`;
+  if (token) headers.set("Authorization", `Bearer ${token}`);
 
   const response = await fetch(`${API}${path}`, {
-    headers,
-    ...options
+    ...options,
+    headers
   });
 
   if (response.status === 401) {
@@ -39,11 +37,14 @@ export async function api<T = any>(
   if (!response.ok) {
     let message = "Something went wrong.";
     try {
-      const errorData = await response.json();
-      message =
-        errorData.detail ||
-        errorData.message ||
-        JSON.stringify(errorData);
+      const errorData: unknown = await response.json();
+      if (typeof errorData === "object" && errorData !== null) {
+        const record = errorData as Record<string, unknown>;
+        const detail = record.detail ?? record.message;
+        message = typeof detail === "string" ? detail : JSON.stringify(errorData);
+      } else {
+        message = JSON.stringify(errorData);
+      }
     } catch {
       message = await response.text();
     }

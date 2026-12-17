@@ -38,7 +38,7 @@ from app.agents.orchestrator.graph import build_supervisor_graph, resume_command
 from app.agents.orchestrator.state import OrchestratorState
 from app.agents.orchestrator.store import OrchestrationStore
 from app.agents.project_manager.agent import ProjectManagerAgent
-from app.agents.shared.errors import AgentError
+from app.agents.shared.errors import AgentConfigurationError, AgentError
 from app.agents.shared.tracking import BudgetTracker, TrackingGateway
 from app.core.config import get_settings
 from app.core.logging import log_extra
@@ -48,6 +48,13 @@ from app.db.session import get_session_factory
 from app.integrations import locks
 from app.integrations.checkpoint import get_checkpointer
 from app.integrations.events import EVENT_NODE_COMPLETED, EVENT_NODE_STARTED
+from app.integrations.llm_gateway import (
+    LLMAuthError,
+    LLMBadRequestError,
+    LLMConfigurationError,
+    LLMModelUnavailableError,
+    LLMResponseError,
+)
 from app.integrations.redis import get_redis
 from app.services.emitter import WorkflowEventEmitter
 from app.services.research import DbLlmCallSink
@@ -148,47 +155,47 @@ class WorkflowRunner:
     async def _execute(self, *, final_attempt: bool) -> None:
         emitter = WorkflowEventEmitter(self._workflow_id)
         store = OrchestrationStore(self._workflow_id, emitter)
-        settings = get_settings()
-        agents = self._resolve_registry()
-        self._budget = BudgetTracker(cap=await self._budget_cap())
-        pm_agent = self._build_pm(agents["project_manager"])
-
-        checkpointer: BaseCheckpointSaver[Any] = get_checkpointer()
-        config: RunnableConfig = {
-            "configurable": {"thread_id": str(self._workflow_id)},
-            "recursion_limit": settings.graph_recursion_limit,
-        }
-
-        graph = build_supervisor_graph(
-            pm=pm_agent,
-            specialists=self._resolve_specialist,
-            store=store,
-            budget=self._budget,
-            call_sink_factory=self._call_sink,
-            max_parallel_tasks=settings.max_parallel_tasks,
-            max_replans=settings.max_replans,
-            max_revisions=settings.max_revisions,
-            checkpointer=checkpointer,
-        )
-
-        snapshot = await graph.aget_state(config)
-        if not snapshot.values and not snapshot.next:
-            graph_input: OrchestratorState | Command[Any] | None = await self._initial_input()
-        elif snapshot.interrupts:  # parked on an approval interrupt
-            decision = await store.get_resume_decision(_interrupt_approval_id(snapshot))
-            if decision is None:
-                logger.info(
-                    "workflow waits for a human decision; nothing to execute",
-                    extra=log_extra(workflow_id=str(self._workflow_id)),
-                )
-                return
-            graph_input = resume_command(decision)
-            # Resuming for real: execution is in progress again.
-            await store.mark_running()
-        else:
-            graph_input = None  # continue from the last checkpoint (crash recovery)
-
         try:
+            settings = get_settings()
+            agents = self._resolve_registry()
+            self._budget = BudgetTracker(cap=await self._budget_cap())
+            pm_agent = self._build_pm(agents["project_manager"])
+
+            checkpointer: BaseCheckpointSaver[Any] = get_checkpointer()
+            config: RunnableConfig = {
+                "configurable": {"thread_id": str(self._workflow_id)},
+                "recursion_limit": settings.graph_recursion_limit,
+            }
+
+            graph = build_supervisor_graph(
+                pm=pm_agent,
+                specialists=self._resolve_specialist,
+                store=store,
+                budget=self._budget,
+                call_sink_factory=self._call_sink,
+                max_parallel_tasks=settings.max_parallel_tasks,
+                max_replans=settings.max_replans,
+                max_revisions=settings.max_revisions,
+                checkpointer=checkpointer,
+            )
+
+            snapshot = await graph.aget_state(config)
+            if not snapshot.values and not snapshot.next:
+                graph_input: OrchestratorState | Command[Any] | None = await self._initial_input()
+            elif snapshot.interrupts:  # parked on an approval interrupt
+                decision = await store.get_resume_decision(_interrupt_approval_id(snapshot))
+                if decision is None:
+                    logger.info(
+                        "workflow waits for a human decision; nothing to execute",
+                        extra=log_extra(workflow_id=str(self._workflow_id)),
+                    )
+                    return
+                graph_input = resume_command(decision)
+                # Resuming for real: execution is in progress again.
+                await store.mark_running()
+            else:
+                graph_input = None  # continue from the last checkpoint (crash recovery)
+
             async for event in graph.astream_events(graph_input, config, version="v2"):
                 metadata = event.get("metadata") or {}
                 node = metadata.get("langgraph_node")
@@ -198,11 +205,31 @@ class WorkflowRunner:
                     await emitter.emit(EVENT_NODE_STARTED, {"node": node})
                 elif event["event"] == "on_chain_end":
                     await emitter.emit(EVENT_NODE_COMPLETED, {"node": node})
+            await self._settle(store, graph, config)
         except Exception as exc:
-            if final_attempt and not _is_cancellation(exc):
-                await store.mark_failed(f"{type(exc).__name__}: {exc}")
+            # Missing agent registration is a permanent configuration block;
+            # retrying the same job cannot fix it. Other transient failures are
+            # kept resumable until arq reaches the final configured attempt.
+            permanent_error = isinstance(
+                exc,
+                (
+                    AgentConfigurationError,
+                    LLMBadRequestError,
+                    LLMAuthError,
+                    LLMConfigurationError,
+                    LLMModelUnavailableError,
+                    LLMResponseError,
+                ),
+            )
+            if (final_attempt or permanent_error) and not _is_cancellation(exc):
+                try:
+                    await store.mark_failed(f"{type(exc).__name__}: {exc}")
+                except Exception:
+                    logger.exception(
+                        "failed to persist terminal workflow failure",
+                        extra=log_extra(workflow_id=str(self._workflow_id)),
+                    )
             raise
-        await self._settle(store, graph, config)
 
     # -- outcomes -----------------------------------------------------------------
 
@@ -274,7 +301,11 @@ class WorkflowRunner:
             if name not in registry.names()
         ]
         if missing:
-            raise AgentError(f"agents not registered (LLM gateway configured?): {missing}")
+            raise AgentConfigurationError(
+                "Required workflow agents are unavailable: "
+                f"{missing}. Configure the selected LLM provider API key "
+                "in the backend environment, then restart the API and worker."
+            )
         return {
             "project_manager": registry.get("project_manager"),
             "research_analyst": registry.get("research_analyst"),

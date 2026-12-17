@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { RefreshCw, X } from "lucide-react";
-import { api, type AuditEventRead } from "../../api";
+import { api, type AuditEventList, type AuditEventRead } from "../../api";
 
 export default function AuditPage() {
   const [events, setEvents] = useState<AuditEventRead[]>([]);
@@ -14,7 +14,7 @@ export default function AuditPage() {
       if (filters.event_type.trim()) params.set("event_type", filters.event_type.trim());
       if (filters.workflow_id.trim()) params.set("workflow_id", filters.workflow_id.trim());
       params.set("limit", "200");
-      const data = await api<any>(`/api/audit?${params.toString()}`);
+      const data = await api<AuditEventList>(`/api/audit?${params.toString()}`);
       setEvents(data.items || []);
       setError("");
     } catch (err) {

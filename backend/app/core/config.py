@@ -25,7 +25,12 @@ class Settings(BaseSettings):
 
     redis_url: str = "redis://localhost:6379/0"
 
-    cors_origins: list[str] = ["http://localhost:5173", "http://localhost:3000", "http://127.0.0.1:3000", "http://127.0.0.1:5173"]
+    cors_origins: list[str] = [
+        "http://localhost:5173",
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://127.0.0.1:5173",
+    ]
 
     # Agent workspace for artifact files (reports, code, data). Relative to the
     # backend working directory.
@@ -81,7 +86,9 @@ class Settings(BaseSettings):
     workflow_max_total_tokens: int = 200_000
 
     # --- Docker sandbox (Phase 3): untrusted generated code never runs on the host ---
-    sandbox_image: str = "python:3.12-slim"
+    sandbox_image: str = (
+        "python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
+    )
     # Data Analyst runs need pandas/matplotlib; built by
     # infra/docker/Dockerfile.data-sandbox (same hardening, richer image).
     sandbox_data_image: str = "ai-workforce-data-sandbox:latest"

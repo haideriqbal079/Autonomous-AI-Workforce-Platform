@@ -22,8 +22,26 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-config.set_main_option("sqlalchemy.url", get_settings().database_url)
+# Alembic stores options in ConfigParser, where ``%`` starts interpolation.
+# URL-encoded credentials commonly contain percent escapes (for example ``%2B``);
+# escape those for ConfigParser so SQLAlchemy receives the original URL.
+config.set_main_option("sqlalchemy.url", get_settings().database_url.replace("%", "%%"))
 target_metadata = Base.metadata
+
+# LangGraph owns these checkpoint tables and migration versions. They are
+# created by its saver (also called from revision 0003), not by ORM metadata.
+_LANGGRAPH_TABLES = {
+    "checkpoints",
+    "checkpoint_blobs",
+    "checkpoint_writes",
+    "checkpoint_migrations",
+}
+
+
+def include_object(object_, name, type_, reflected, compare_to):
+    if type_ == "table" and name in _LANGGRAPH_TABLES:
+        return False
+    return True
 
 
 def run_migrations_offline() -> None:
@@ -48,6 +66,7 @@ def do_run_migrations(connection: Connection) -> None:
         target_metadata=target_metadata,
         compare_type=True,
         transaction_per_migration=True,
+        include_object=include_object,
     )
     with context.begin_transaction():
         context.run_migrations()

@@ -147,7 +147,7 @@ export default function App() {
           {page === "Costs" && <CostsPage />}
           {page === "Audit Log" && <AuditPage />}
           {page === "Users" && canManageUsers && <UsersPage />}
-          {page === "Settings" && <SettingsPage />}
+          {page === "Settings" && <SettingsPage onBack={() => setPage("Dashboard")} />}
           {page.startsWith("Workflow:") && (
             <WorkflowDetailPage
               workflowId={page.slice("Workflow:".length)}

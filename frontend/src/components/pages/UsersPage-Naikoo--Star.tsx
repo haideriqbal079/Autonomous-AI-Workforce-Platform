@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { ArrowUpRight, X } from "lucide-react";
-import { api, type UserRead } from "../../api";
+import { api, type UserList, type UserRead } from "../../api";
 
 const ROLES = ["admin", "manager", "developer", "viewer"] as const;
 
@@ -15,7 +15,7 @@ export default function UsersPage() {
 
   const load = useCallback(async () => {
     try {
-      const data = await api<any>("/api/auth/users");
+      const data = await api<UserList>("/api/auth/users");
       setUsers(data.items || []);
       setError("");
     } catch (err) {
@@ -31,7 +31,7 @@ export default function UsersPage() {
     setCreating(true);
     setError("");
     try {
-      await api<any>("/api/auth/users", {
+      await api<UserRead>("/api/auth/users", {
         method: "POST",
         body: JSON.stringify({ email: newEmail.trim(), password: newPassword, role: newRole }),
       });
@@ -50,7 +50,7 @@ export default function UsersPage() {
     setBusyIds((prev) => new Set([...prev, userId]));
     setError("");
     try {
-      await api<any>(`/api/auth/users/${userId}`, {
+      await api<UserRead>(`/api/auth/users/${userId}`, {
         method: "PATCH",
         body: JSON.stringify(patch),
       });

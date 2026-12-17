@@ -14,7 +14,7 @@ import logging
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect, status
+from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, status
 from redis.asyncio import Redis
 
 from app.api.deps import PrincipalDep, authenticate_websocket, require_permission
@@ -30,6 +30,7 @@ from app.schemas.workflow import (
     WorkflowCreatedResponse,
     WorkflowCreateRequest,
     WorkflowDetailResponse,
+    WorkflowListResponse,
 )
 from app.services.artifact_diff import build_artifact_diff
 from app.services.datasets import DatasetAttachError
@@ -46,6 +47,26 @@ from app.services.workflows import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/workflows", tags=["workflows"])
+
+
+@router.get(
+    "",
+    response_model=WorkflowListResponse,
+    dependencies=[Depends(require_permission(Permission.WORKFLOWS_READ))],
+)
+async def list_workflows(
+    principal: PrincipalDep,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    project_id: UUID | None = Query(default=None),
+) -> WorkflowListResponse:
+    """List the caller's workflows so they can reopen active or past tasks."""
+    return await WorkflowService().list_workflows(
+        limit=limit,
+        offset=offset,
+        project_id=project_id,
+        principal=principal,
+    )
 
 
 @router.post(

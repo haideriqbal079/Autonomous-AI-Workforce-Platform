@@ -1,11 +1,19 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Sparkles, Search, Zap, CircleCheck, Clock3 } from "lucide-react";
-import { api, type ProjectRead } from "../../api";
+import { api, type ProjectRead, type WorkflowCreatedResponse } from "../../api";
 import { agentDisplayName, agentDescription } from "../../lib/utils";
 
 interface GenerateTaskPageProps {
   setPage: (page: string) => void;
   defaultAgent?: string;
+}
+
+interface AgentCatalogResponse {
+  items: { name: string; model: string; status: string }[];
+}
+
+interface RuntimeReadinessResponse {
+  checks: { worker: { ok: boolean } };
 }
 
 export default function GenerateTaskPage({ setPage, defaultAgent }: GenerateTaskPageProps) {
@@ -17,10 +25,31 @@ export default function GenerateTaskPage({ setPage, defaultAgent }: GenerateTask
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState("");
   const [workflowId, setWorkflowId] = useState<string | null>(null);
+  const [agentCheck, setAgentCheck] = useState<"checking" | "ready" | "unavailable" | "worker_offline" | "error">("checking");
+
+  async function checkAgents(): Promise<void> {
+    setAgentCheck("checking");
+    try {
+      const [catalog, readiness] = await Promise.all([
+        api<AgentCatalogResponse>("/api/agents"),
+        api<RuntimeReadinessResponse>("/api/health/ready"),
+      ]);
+      if (!readiness.checks.worker.ok) {
+        setAgentCheck("worker_offline");
+        return;
+      }
+      const registered = new Set(catalog.items.map((agent) => agent.name));
+      setAgentCheck(registered.has("project_manager") && registered.has("research_analyst") ? "ready" : "unavailable");
+    } catch {
+      setAgentCheck("error");
+    }
+  }
+
+  useEffect(() => { void checkAgents(); }, []);
 
   async function createWorkflow(e: React.FormEvent) {
     e.preventDefault();
-    if (!request.trim()) return;
+    if (!request.trim() || agentCheck !== "ready") return;
 
     setGenerating(true);
     setError("");
@@ -35,7 +64,7 @@ export default function GenerateTaskPage({ setPage, defaultAgent }: GenerateTask
         setProjects([created, ...projects]);
       }
 
-      const result = await api<any>("/api/workflows", {
+      const result = await api<WorkflowCreatedResponse>("/api/workflows", {
         method: "POST",
         body: JSON.stringify({
           project_id: projectId,
@@ -54,7 +83,7 @@ export default function GenerateTaskPage({ setPage, defaultAgent }: GenerateTask
     }
   }
 
-  const stepIcons: Record<string, any> = {
+  const stepIcons: Record<string, typeof Search> = {
     Search, CircleCheck, Zap, Clock3
   };
 
@@ -83,6 +112,23 @@ export default function GenerateTaskPage({ setPage, defaultAgent }: GenerateTask
           </div>
         )}
 
+        {agentCheck === "unavailable" && (
+          <div role="status" className="mb-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-200">
+            Task execution is unavailable because the Project Manager and Research Analyst agents are not registered. Configure the selected LLM provider in the backend environment and restart the API and worker before submitting a task.
+            <button type="button" onClick={() => void checkAgents()} className="ml-2 font-semibold text-amber-100 underline">Check again</button>
+          </div>
+        )}
+        {agentCheck === "worker_offline" && (
+          <div role="status" className="mb-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-200">
+            The background worker is not connected, so tasks cannot start yet. Start the worker, then check readiness again.
+            <button type="button" onClick={() => void checkAgents()} className="ml-2 font-semibold text-amber-100 underline">Check again</button>
+          </div>
+        )}
+        {agentCheck === "error" && (
+          <div role="alert" className="mb-4 rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-200">
+            Agent readiness could not be checked, so this task was not submitted. <button type="button" onClick={() => void checkAgents()} className="ml-1 font-semibold text-red-100 underline">Retry</button>
+          </div>
+        )}
         {error && (
           <div className="mb-4 p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-sm">
             {error}
@@ -104,11 +150,15 @@ export default function GenerateTaskPage({ setPage, defaultAgent }: GenerateTask
           </p>
           <button
             type="submit"
-            disabled={generating}
+            disabled={generating || agentCheck !== "ready"}
             className="w-full mt-6 h-11 px-4 py-2 rounded-lg font-semibold bg-gradient-to-r from-indigo-500 to-purple-600 text-white disabled:opacity-55 disabled:cursor-not-allowed transition-all"
           >
             {generating
-              ? "Executing task…"
+              ? "Creating workflow…"
+              : agentCheck === "checking"
+                ? "Checking agent readiness…"
+                : agentCheck !== "ready"
+                  ? agentCheck === "worker_offline" ? "Worker offline" : "Agents unavailable"
               : (
                 <>
                   <Sparkles size={17} />

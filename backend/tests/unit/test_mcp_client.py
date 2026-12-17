@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import sys
 from typing import Any
 
@@ -16,6 +15,7 @@ from app.integrations.mcp_client import (
     McpProtocolError,
     McpServerConfig,
     McpUnavailableError,
+    _server_environment,
     load_server_configs,
 )
 
@@ -149,14 +149,24 @@ def test_load_server_configs_merges_overrides() -> None:
     assert configs["custom"].args == ("--stdio",)
 
 
+def test_mcp_child_receives_only_runtime_environment_and_explicit_config(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PATH", "runtime-path")
+    monkeypatch.setenv("GROQ_API_KEY", "must-not-inherit")
+    monkeypatch.setenv("DATABASE_URL", "must-not-inherit")
+    config = McpServerConfig(name="custom", command="server", env={"SERVER_MODE": "safe"})
+
+    child_env = _server_environment(config)
+
+    assert child_env["PATH"] == "runtime-path"
+    assert child_env["SERVER_MODE"] == "safe"
+    assert "GROQ_API_KEY" not in child_env
+    assert "DATABASE_URL" not in child_env
+
+
 async def test_real_stdio_server_handshake() -> None:
-    """The in-repo server speaks the same framing the client expects."""
-    if sys.platform == "win32" and isinstance(
-        asyncio.get_event_loop_policy(), asyncio.WindowsSelectorEventLoopPolicy
-    ):
-        # The test suite pins the selector loop for Postgres; asyncio subprocess
-        # pipes require the Proactor loop (the production default on Windows).
-        pytest.skip("asyncio subprocesses need the Proactor event loop on Windows")
+    """The in-repo server works with the active event-loop policy."""
     config = McpServerConfig(
         name="web-search",
         command=sys.executable,
@@ -167,7 +177,7 @@ async def test_real_stdio_server_handshake() -> None:
     client = McpClient(config)
     try:
         specs = await client.list_tools()
-        assert [spec.name for spec in specs] == ["search"]
+        assert [spec.name for spec in specs] == ["search", "fetch"]
         assert await client.health() is True
     finally:
         await client.close()

@@ -18,7 +18,19 @@ from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError
 
 from app import __version__
 from app.agents.shared.registry import close_agents, init_agents
-from app.api import approvals, audit, auth, costs, datasets, health, projects, research, workflows
+from app.api import (
+    agents,
+    approvals,
+    audit,
+    auth,
+    costs,
+    datasets,
+    health,
+    integrations,
+    projects,
+    research,
+    workflows,
+)
 from app.core.config import get_settings
 from app.core.logging import correlation_id_var, log_extra, setup_logging
 from app.core.security import get_jwt_secret
@@ -117,6 +129,7 @@ def create_app() -> FastAPI:
         return response
 
     app.include_router(health.router)
+    app.include_router(agents.router)
     app.include_router(auth.router)
     app.include_router(projects.router)
     app.include_router(research.router)
@@ -125,6 +138,7 @@ def create_app() -> FastAPI:
     app.include_router(datasets.router)
     app.include_router(costs.router)
     app.include_router(audit.router)
+    app.include_router(integrations.router)
     return app
 
 
